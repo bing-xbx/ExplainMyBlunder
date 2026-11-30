@@ -47,6 +47,7 @@ function v1(method, path, body) {
   }
   if (method === 'POST' && path === '/v1/coach') {
     svc.coachCalls.push(body);
+    if (svc.throttled) return [429, { code: 'model_throttled', error: 'The model is rate-limiting coach questions. Try again later.' }];
     const fen = body.context.board_now.fen;
     if (!body.steps.length) {
       return [200, { status: 'tools', assistant: [{ type: 'text', text: 'checking' }],
@@ -135,6 +136,54 @@ async function ask(page, question) {
 
 const errors = [];
 try {
+  // A held local-coach response exposes the waiting state without any model call.
+  const native = await browser.newPage();
+  native.on('pageerror', e => errors.push(e.message));
+  await native.setViewport({width:1200,height:1000});
+  await native.setRequestInterception(true);
+  native.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (!path.startsWith('/api/')) return request.continue();
+    if (path === '/api/chat') return; // released explicitly after the loading assertions
+    const input = JSON.parse(request.postData() || '{}');
+    const body = path === '/api/settings' ? {auto_sync:false,lichess_user:null,chesscom_user:null}
+      : path === '/api/reviews' ? {reviews:[]}
+      : path === '/api/load' ? {records:REVIEWS[0].records,headers:REVIEWS[0].headers}
+      : {fen:input.fen,cp:0,wc:0,pv:[],best:null};
+    return request.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
+  });
+  await native.goto(base);
+  await native.waitForSelector('#moves .mv');
+  for (const [index, status] of [200,503,200].entries()) {
+    if (index === 2) {
+      await native.setViewport({width:390,height:844});
+      await native.evaluate(() => document.querySelector('[data-sheet="chat"]').click());
+    }
+    const requested = native.waitForRequest(r => new URL(r.url()).pathname === '/api/chat');
+    await native.evaluate(() => {
+      document.getElementById('chat-input').value = 'Explain this position';
+      document.getElementById('chat-send').click();
+    });
+    const held = await requested;
+    const loading = await native.evaluate(() => {
+      const bubble = document.querySelector('#chat-log .coach-pending');
+      const send = document.getElementById('chat-send');
+      return {visible:!!bubble?.getBoundingClientRect().height, text:bubble?.textContent,
+        accessible:bubble?.getAttribute('role') === 'status', disabled:send.disabled, label:send.textContent};
+    });
+    check(loading.visible && loading.text.includes('thinking') && loading.accessible,
+      `local coach shows a visible, accessible thinking bubble (${index === 2 ? 'phone' : 'desktop'})`);
+    check(loading.disabled && loading.label.includes('Waiting'), 'Send clearly indicates a pending response');
+    await held.respond({status,contentType:'application/json',body:JSON.stringify(status === 200
+      ? {reply:'A verified coach answer.',tools:[],unchecked:[]} : {error:'Coach unavailable. Try again.'})});
+    await native.waitForFunction(n => document.querySelectorAll('#chat-log .msg.assistant').length === n &&
+      !document.getElementById('chat-status').textContent,{},index+1);
+    check(await native.evaluate(() => !document.querySelector('.coach-pending') &&
+      !document.getElementById('chat-send').disabled && document.getElementById('chat-send').textContent === 'Send'),
+      `loading clears and Send returns after ${status === 200 ? 'success' : 'failure'}`);
+  }
+  await native.close();
+
   // the free app: no account UI at all
   const free = await browser.newPage();
   free.on('pageerror', (e) => errors.push(e.message));
@@ -218,6 +267,15 @@ try {
   check(/^Explain \S+ simply: /.test(question), `the chip asks the coach about the move (${question})`);
   check(svc.coachCalls.length === before + 2 && svc.coachCalls[before + 1].question_id === asked.question_id, 'the chip is one coach question');
   check(!(await page.$('#explain .word-btn')) && !(await page.$('#plan-backup')), 'no wording button and no backup toggle any more');
+
+  svc.throttled = true;
+  const callsBeforeThrottle = svc.coachCalls.length;
+  const refreshesBeforeThrottle = svc.refreshes;
+  const throttleMessage = await ask(page, 'Why is that move better?');
+  check(throttleMessage.includes('model is rate-limiting'), 'the board displays the coach rate limit');
+  check(svc.coachCalls.length === callsBeforeThrottle + 1 && svc.refreshes === refreshesBeforeThrottle &&
+    await page.evaluate(async () => (await import('/account.js')).signedIn()), 'throttling keeps the account signed in and sends one request');
+  svc.throttled = false;
 
   // delete the account
   await click(page, 'plan-delete');

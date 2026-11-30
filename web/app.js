@@ -1416,6 +1416,16 @@ async function sendChat(text, source = 'chat') {
   chat.history.push({ role: 'user', text });
   $('chat-input').value = '';
   $('chat-status').textContent = 'Thinking, and checking with the engine…';
+  const pending = document.createElement('div');
+  pending.className = 'msg coach-pending';
+  pending.setAttribute('role', 'status');
+  pending.setAttribute('aria-live', 'polite');
+  pending.textContent = 'Coach is thinking…';
+  $('chat-log').appendChild(pending);
+  $('chat-log').scrollTop = $('chat-log').scrollHeight;
+  $('chat-send').disabled = true;
+  $('chat-send').textContent = 'Waiting…';
+  $('chat-send').setAttribute('aria-busy', 'true');
   try {
     const r = coachMode() ? await askCoach(chat.history, chatContext())
       : await api('/api/chat', { history: chat.history, context: chatContext() });
@@ -1428,6 +1438,10 @@ async function sendChat(text, source = 'chat') {
     addMsg('assistant', e.message);
   } finally {
     chat.busy = false;
+    pending.remove();
+    $('chat-send').disabled = false;
+    $('chat-send').textContent = 'Send';
+    $('chat-send').setAttribute('aria-busy', 'false');
     $('chat-status').textContent = '';
   }
 }
@@ -1789,4 +1803,77 @@ document.addEventListener('keydown', (e) => {
   if (map[e.key]) { e.preventDefault(); nav(map[e.key]); } // the only keyboard shortcuts: navigation
 });
 
+// The desktop divider changes the shared board size, including Compare and the eval bar.
+function initBoardSplitter() {
+  const divider = $('board-splitter'), main = divider.parentElement;
+  const key = 'boardPanelWidth';
+  let preferred = null, drag = null;
+  try {
+    const saved = Number(localStorage.getItem(key));
+    if (Number.isFinite(saved) && saved >= 280 && saved <= 4000) preferred = saved;
+  } catch { /* resizing still works when storage is unavailable */ }
+
+  function bounds() {
+    const css = getComputedStyle(main);
+    const available = main.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
+      - $('evalbar').getBoundingClientRect().width - divider.offsetWidth - 3 * parseFloat(css.columnGap)
+      - parseFloat(css.getPropertyValue('--explanation-min'));
+    return { min: 280, max: Math.max(280, Math.floor(available)) };
+  }
+  function apply(width) {
+    if (phone.matches) return;
+    const { min, max } = bounds();
+    const size = Math.round(Math.max(min, Math.min(max, width)));
+    main.style.setProperty('--board', `${size}px`);
+    divider.setAttribute('aria-valuemin', min);
+    divider.setAttribute('aria-valuemax', max);
+    divider.setAttribute('aria-valuenow', size);
+    divider.setAttribute('aria-valuetext', `Board width ${size} pixels`);
+    cg.redrawAll(); miniA.redrawAll(); miniB.redrawAll();
+  }
+  function remember() {
+    preferred = $('board-wrap').getBoundingClientRect().width;
+    try { localStorage.setItem(key, String(preferred)); } catch { /* optional persistence */ }
+  }
+  function finish() {
+    if (!drag) return;
+    drag = null;
+    document.body.classList.remove('resizing-board');
+    if (!phone.matches) remember();
+  }
+  function update() {
+    finish();
+    main.style.removeProperty('--board');
+    if (!phone.matches) apply(preferred ?? $('board-wrap').getBoundingClientRect().width);
+  }
+  divider.addEventListener('pointerdown', e => {
+    if (phone.matches || e.button !== 0) return;
+    e.preventDefault();
+    divider.focus({ preventScroll: true });
+    drag = { id: e.pointerId, x: e.clientX, width: $('board-wrap').getBoundingClientRect().width };
+    divider.setPointerCapture(e.pointerId);
+    document.body.classList.add('resizing-board');
+  });
+  divider.addEventListener('pointermove', e => {
+    if (drag?.id === e.pointerId) apply(drag.width + e.clientX - drag.x);
+  });
+  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) divider.addEventListener(event, finish);
+  divider.addEventListener('keydown', e => {
+    if (phone.matches || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault(); e.stopPropagation();
+    const { min, max } = bounds();
+    const current = $('board-wrap').getBoundingClientRect().width;
+    apply(e.key === 'Home' ? min : e.key === 'End' ? max : current + (e.key === 'ArrowRight' ? 20 : -20));
+    remember();
+  });
+  divider.addEventListener('dblclick', () => {
+    preferred = null;
+    try { localStorage.removeItem(key); } catch { /* optional persistence */ }
+    update();
+  });
+  window.addEventListener('resize', update);
+  update();
+}
+
+initBoardSplitter();
 init();
