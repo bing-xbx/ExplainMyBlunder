@@ -66,12 +66,24 @@ try {
   await waitFor(() => navigator.serviceWorker.controller);
   await waitFor(async () => (await caches.keys()).includes('blunder-app'));
 
-  // Deploy 0, the first with versions: it takes over from the old worker without a tap.
+  // Relaunch the installed legacy app so its update listener starts with a controller.
+  // Cache creation alone is not proof that a takeover/reload has finished.
+  await page.goto(`${base}/?sw=1`);
+  await waitFor(() => document.body.classList.contains('local'));
+
+  // Deploy 0 takes over from the old worker without a tap. Subscribe to the app's
+  // controllerchange navigation before checking for the update; racing a second
+  // Page.reload against that navigation can address an inactive renderer.
   deploy = 0;
-  await page.reload();
-  await waitFor(async () => { const k = await caches.keys(); return k.length === 1 && k[0].endsWith('-0'); });
-  await page.reload();
-  check((await served()) === '0' && !(await buttonShown()), 'from the first service worker: deploy 0 served, old cache removed');
+  await Promise.all([
+    page.waitForNavigation(),
+    page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update()),
+  ]);
+  await until(async () => {
+    const keys = await caches();
+    return keys.length === 1 && keys[0].endsWith('-0') && (await served()) === '0' && !(await buttonShown());
+  }, 'legacy takeover and its navigation completed');
+  check(true, 'from the first service worker: deploy 0 served, old cache removed');
 
   // Deploy 1 while the app is open: downloaded in the background, offered with a button.
   deploy = 1;

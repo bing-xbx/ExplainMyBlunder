@@ -126,6 +126,7 @@ async function watchForUpdates() {
   try { reg = await sw.register('/sw.js'); } catch (e) { return; }
   const hadController = !!sw.controller;
   let reloading = false;
+  // Taking control can reload the document after the new cache is already ready.
   sw.addEventListener('controllerchange', () => {
     if (hadController && !reloading) { reloading = true; location.reload(); }
   });
@@ -268,7 +269,21 @@ function setGame(records, headers, review = null, example = null) {
   resetChat();
   renderMoments();
   show(state.root); // always start from the first move, like Lichess
+  publishReviewState();
 }
+
+// Optional same-page extensions can follow a reviewed game and navigate its board.
+function publishReviewState() {
+  document.dispatchEvent(new CustomEvent('review-state', { detail: { id: state.review?.id || null, side: state.you } }));
+}
+document.addEventListener('review-state-request', publishReviewState);
+document.addEventListener('review-navigate', ({ detail }) => {
+  if (detail?.id !== state.review?.id || !Number.isInteger(detail.ply)) return;
+  const node = mainline()[detail.ply];
+  if (!node) return;
+  if (['white', 'black'].includes(detail.side)) { state.you = detail.side; state.flipped = false; }
+  show(node);
+});
 
 // Public examples use the same review renderer as a player's game. They are
 // held in memory: opening a demo never imports or replaces a saved review.
