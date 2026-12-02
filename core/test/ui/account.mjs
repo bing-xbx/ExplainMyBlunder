@@ -136,54 +136,6 @@ async function ask(page, question) {
 
 const errors = [];
 try {
-  // A held local-coach response exposes the waiting state without any model call.
-  const native = await browser.newPage();
-  native.on('pageerror', e => errors.push(e.message));
-  await native.setViewport({width:1200,height:1000});
-  await native.setRequestInterception(true);
-  native.on('request', request => {
-    const path = new URL(request.url()).pathname;
-    if (!path.startsWith('/api/')) return request.continue();
-    if (path === '/api/chat') return; // released explicitly after the loading assertions
-    const input = JSON.parse(request.postData() || '{}');
-    const body = path === '/api/settings' ? {auto_sync:false,lichess_user:null,chesscom_user:null}
-      : path === '/api/reviews' ? {reviews:[]}
-      : path === '/api/load' ? {records:REVIEWS[0].records,headers:REVIEWS[0].headers}
-      : {fen:input.fen,cp:0,wc:0,pv:[],best:null};
-    return request.respond({status:200,contentType:'application/json',body:JSON.stringify(body)});
-  });
-  await native.goto(base);
-  await native.waitForSelector('#moves .mv');
-  for (const [index, status] of [200,503,200].entries()) {
-    if (index === 2) {
-      await native.setViewport({width:390,height:844});
-      await native.evaluate(() => document.querySelector('[data-sheet="chat"]').click());
-    }
-    const requested = native.waitForRequest(r => new URL(r.url()).pathname === '/api/chat');
-    await native.evaluate(() => {
-      document.getElementById('chat-input').value = 'Explain this position';
-      document.getElementById('chat-send').click();
-    });
-    const held = await requested;
-    const loading = await native.evaluate(() => {
-      const bubble = document.querySelector('#chat-log .coach-pending');
-      const send = document.getElementById('chat-send');
-      return {visible:!!bubble?.getBoundingClientRect().height, text:bubble?.textContent,
-        accessible:bubble?.getAttribute('role') === 'status', disabled:send.disabled, label:send.textContent};
-    });
-    check(loading.visible && loading.text.includes('thinking') && loading.accessible,
-      `local coach shows a visible, accessible thinking bubble (${index === 2 ? 'phone' : 'desktop'})`);
-    check(loading.disabled && loading.label.includes('Waiting'), 'Send clearly indicates a pending response');
-    await held.respond({status,contentType:'application/json',body:JSON.stringify(status === 200
-      ? {reply:'A verified coach answer.',tools:[],unchecked:[]} : {error:'Coach unavailable. Try again.'})});
-    await native.waitForFunction(n => document.querySelectorAll('#chat-log .msg.assistant').length === n &&
-      !document.getElementById('chat-status').textContent,{},index+1);
-    check(await native.evaluate(() => !document.querySelector('.coach-pending') &&
-      !document.getElementById('chat-send').disabled && document.getElementById('chat-send').textContent === 'Send'),
-      `loading clears and Send returns after ${status === 200 ? 'success' : 'failure'}`);
-  }
-  await native.close();
-
   // the free app: no account UI at all
   const free = await browser.newPage();
   free.on('pageerror', (e) => errors.push(e.message));
@@ -290,6 +242,19 @@ try {
   await click(page, 'plan-enter');
   await page.waitForFunction(() => document.getElementById('plan-out').hidden, { timeout: 10000 });
   check(svc.signups >= 2, 'a new email signs up, and the code signs it in');
+  // A server-managed account uses its own sign-in page rather than the email-code controls.
+  const previousBackend = config.backend;
+  config.backend = { api: '', session_login: true, single_account: true };
+  await page.reload();
+  await page.waitForFunction(() => !document.getElementById('plan-in').hidden);
+  await page.evaluate(() => document.getElementById('settings-btn').click());
+  check(await hidden(page, 'plan-delete'), 'single account: no unsupported account deletion');
+  await page.evaluate(async () => (await import('/account.js')).signOut());
+  await page.waitForFunction(() => !document.getElementById('plan-out').hidden);
+  check(await hidden(page, 'plan-email-row'), 'server login: no email-code field');
+  check((await page.$eval('#plan-send', (el) => el.textContent)) === 'Sign in', 'server login: clear sign-in action');
+  config.backend = previousBackend;
+  await page.reload();
   // A stored session from an older app version is removed and upgraded once.
   await page.evaluate(async () => (await import('/account.js')).signOut());
   await page.evaluate(() => localStorage.setItem('blunderAccount', JSON.stringify({ access: 'access-1', refresh: 'refresh-1', expires: Date.now() + 3600000 })));

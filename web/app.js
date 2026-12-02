@@ -3,7 +3,7 @@
 // Variations show the continuation after the played move and the suggested alternative.
 import { Chessground } from '/vendor/chessground/chessground.min.js';
 import * as account from '/account.js';
-import { paidAnalyticsEnabled, trackPaidInteraction } from '/paid-analytics.js';
+import { createCoachClient } from '/coach-client.js';
 
 
 const GLYPH = { blunder: '??', mistake: '?', inaccuracy: '?!' };
@@ -59,7 +59,6 @@ const DEFAULT_BRUSHES = {
 };
 
 const $ = (id) => document.getElementById(id);
-$('paid-analytics-notice').hidden = !paidAnalyticsEnabled();
 const escapeHtml = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // Card text, escaped, with the core's **feature terms** in bold.
 const rich = (s) => escapeHtml(s).replace(/\*\*(.+?)\*\*/g, '<b class="feat">$1</b>');
@@ -91,28 +90,38 @@ const backend = { local: null }; // the browser analysis module when a local API
 // that sells the paid plan (null: the coach shows "Coming soon").
 // `github_url`: the "star us on GitHub" link at the bottom and in About (hidden while null).
 // `plans`: the prices shown on the Subscribe buttons (text, e.g. "$5 a month"); `paddle`: for the /pay page.
-const appConfig = { backend: null, upgrade_url: null, github_url: null, plans: null, paddle: null };
+const appConfig = { backend: null, coach: null, upgrade_url: null, github_url: null, plans: null, paddle: null };
+let coachClient = null;
 // The free app on a phone has no LLM: the chat panel points to the paid coach instead.
-const freePlan = () => !!backend.local && !account.enabled();
+const configuredCoach = () => appConfig.coach != null;
+const freePlan = () => !!backend.local && !account.enabled() && !configuredCoach();
 // With a backend in config.json, a signed-in subscriber's questions go to the paid coach.
 const coachMode = () => !!backend.local && account.enabled();
 
 async function chooseBackend() {
   const params = new URLSearchParams(location.search);
   const onPc = ['127.0.0.1', 'localhost'].includes(location.hostname);
-  if (onPc && params.get('local') !== '1') {
+  let localAvailable = false;
+  if (onPc) {
     try {
       const res = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      if (res.ok && (res.headers.get('Content-Type') || '').startsWith('application/json')) return;
+      localAvailable = res.ok && (res.headers.get('Content-Type') || '').startsWith('application/json');
     } catch (e) { /* no server: run on this device */ }
   }
-  backend.local = await import('/core.js');
+  const native = localAvailable && params.get('local') !== '1';
+  if (!native) backend.local = await import('/core.js');
   try { Object.assign(appConfig, await (await fetch('/config.json')).json()); } catch (e) { /* defaults */ }
+  if (configuredCoach()) {
+    try { coachClient = createCoachClient(appConfig.coach, { origin: location.origin, localAvailable }); }
+    catch { coachClient = null; }
+  }
+  renderCoachSelector();
   showSupport();
-  await account.init(appConfig.backend, renderPlan).catch(() => {});
-  afterCheckout();
+  await account.init(configuredCoach() ? null : appConfig.backend, renderPlan).catch(() => {});
+  if (!configuredCoach()) afterCheckout();
   $('plan-wrap').hidden = !account.enabled();
   showPlusCard();
+  if (native) return;
   document.body.classList.add('local');
   // Offline support for the installed app; disabled on localhost during development.
   if ('serviceWorker' in navigator && (!onPc || params.get('sw') === '1')) watchForUpdates();
@@ -269,21 +278,7 @@ function setGame(records, headers, review = null, example = null) {
   resetChat();
   renderMoments();
   show(state.root); // always start from the first move, like Lichess
-  publishReviewState();
 }
-
-// Optional same-page extensions can follow a reviewed game and navigate its board.
-function publishReviewState() {
-  document.dispatchEvent(new CustomEvent('review-state', { detail: { id: state.review?.id || null, side: state.you } }));
-}
-document.addEventListener('review-state-request', publishReviewState);
-document.addEventListener('review-navigate', ({ detail }) => {
-  if (detail?.id !== state.review?.id || !Number.isInteger(detail.ply)) return;
-  const node = mainline()[detail.ply];
-  if (!node) return;
-  if (['white', 'black'].includes(detail.side)) { state.you = detail.side; state.flipped = false; }
-  show(node);
-});
 
 // Public examples use the same review renderer as a player's game. They are
 // held in memory: opening a demo never imports or replaces a saved review.
@@ -911,7 +906,7 @@ function commentFor(node) {
     ai.className = 'small ai-btn';
     ai.textContent = '✦ Explain this with AI';
     ai.title = 'Ask the coach about this move (one coach question)';
-    ai.onclick = (e) => { e.stopPropagation(); trackPaidInteraction('explain_ai_click'); explainWithAi(node); };
+    ai.onclick = (e) => { e.stopPropagation(); explainWithAi(node); };
     actions.appendChild(ai);
   }
   c.appendChild(actions);
@@ -1363,6 +1358,17 @@ async function showVersion() {
 }
 
 function showPlusCard() {
+  if (configuredCoach()) {
+    $('coach-plus-badge').hidden = true;
+    $('chat-plus').hidden = false;
+    $('chat-plus').querySelector('p').textContent = coachClient?.selected?.kind === 'local-chat'
+      ? 'Your local coach runs through this app on your computer. It receives your question, conversation and game context. Switching coaches starts a new conversation. Answers can contain mistakes.'
+      : 'Ask about your game, a reviewed move or a position you try. No sign-in needed. Your question, recent conversation, current position and relevant analysis go directly to the online coach. Player names and the full game are not sent automatically. Daily limits apply. Answers can contain mistakes.';
+    $('chat-plus-signin').hidden = true;
+    $('chat-plus-soon').hidden = true;
+    $('chat-plus-link').hidden = true;
+    return;
+  }
   $('coach-plus-badge').hidden = !backend.local;
   if (coachMode()) {
     $('chat-plus').hidden = account.paid();
@@ -1398,6 +1404,48 @@ function answerFreePlan(text) {
 
 const TOOL_LABEL = { engine_analyse: 'the engine', play_moves: 'the line', move_facts: 'what the move does', threats: 'the threats' };
 
+function renderCoachSelector() {
+  const select = $('coach-select');
+  select.replaceChildren();
+  for (const target of coachClient?.targets || []) {
+    const option = document.createElement('option');
+    option.value = target.id;
+    option.textContent = target.label;
+    select.appendChild(option);
+  }
+  select.value = coachClient?.selected?.id || '';
+  $('coach-selector').hidden = (coachClient?.targets.length || 0) < 2;
+  select.onchange = () => {
+    if (chat.busy || !coachClient) return;
+    coachClient.select(select.value);
+    chat.history = [];
+    $('chat-log').replaceChildren();
+    $('chat-count').textContent = '';
+    $('chat-status').textContent = 'New conversation with ' + coachClient.selected.label + '.';
+    showPlusCard();
+  };
+}
+
+async function askConfigured(question, context) {
+  if (!coachClient) throw new Error('This coach is currently unavailable.');
+  const history = chat.history.map(turn => ({...turn}));
+  if (coachClient.selected?.kind === 'local-chat') {
+    return coachClient.send({question,history,context});
+  }
+  const node = state.node;
+  const owner = node.card ? node : cardOwnerOf(node) || node.children.find(c => c.card);
+  const card = owner?.card;
+  const review = card?.start?.fen && card.lineA?.plies?.length && card.lineB?.plies?.length
+    ? { fen: card.start.fen, played: card.lineA.plies.slice(0, 12).map(p => p.uci),
+        better: card.lineB.plies.slice(0, 12).map(p => p.uci) } : null;
+  $('chat-status').textContent = 'Checking the position with the engine…';
+  const tools = backend.local || await import('/core.js');
+  const engine = await tools.runCoachTool('engine_analyse', { fen: context.board_now.fen, lines: 3 },
+    context.you, tools.coachEvaluator());
+  $('chat-status').textContent = 'Asking the coach…';
+  return coachClient.send({question,context,history,analysis:{engine,review}});
+}
+
 // The paid coach: one call per round; the server asks for engine tools, this device runs them.
 async function askCoach(history, context) {
   const question_id = crypto.randomUUID().replace(/-/g, '');
@@ -1421,28 +1469,19 @@ async function askCoach(history, context) {
   }
 }
 
-async function sendChat(text, source = 'chat') {
+async function sendChat(text) {
   text = (text || '').trim();
   if (!text || chat.busy) return;
-  if (source === 'chat') trackPaidInteraction('coach_chat_submit');
   if (freePlan() || (coachMode() && !account.paid())) { answerFreePlan(text); return; }
   chat.busy = true;
+  $('coach-select').disabled = true;
   addMsg('user', text, { where: $('context').innerText });
   chat.history.push({ role: 'user', text });
   $('chat-input').value = '';
-  $('chat-status').textContent = 'Thinking, and checking with the engine…';
-  const pending = document.createElement('div');
-  pending.className = 'msg coach-pending';
-  pending.setAttribute('role', 'status');
-  pending.setAttribute('aria-live', 'polite');
-  pending.textContent = 'Coach is thinking…';
-  $('chat-log').appendChild(pending);
-  $('chat-log').scrollTop = $('chat-log').scrollHeight;
-  $('chat-send').disabled = true;
-  $('chat-send').textContent = 'Waiting…';
-  $('chat-send').setAttribute('aria-busy', 'true');
+  $('chat-status').textContent = configuredCoach() ? 'Asking the coach…' : 'Thinking, and checking with the engine…';
   try {
-    const r = coachMode() ? await askCoach(chat.history, chatContext())
+    const r = configuredCoach() ? await askConfigured(text, chatContext())
+      : coachMode() ? await askCoach(chat.history, chatContext())
       : await api('/api/chat', { history: chat.history, context: chatContext() });
     if (coachMode()) account.refreshMe();
     chat.history.push({ role: 'assistant', text: r.reply });
@@ -1453,10 +1492,7 @@ async function sendChat(text, source = 'chat') {
     addMsg('assistant', e.message);
   } finally {
     chat.busy = false;
-    pending.remove();
-    $('chat-send').disabled = false;
-    $('chat-send').textContent = 'Send';
-    $('chat-send').setAttribute('aria-busy', 'false');
+    $('coach-select').disabled = false;
     $('chat-status').textContent = '';
   }
 }
@@ -1469,7 +1505,7 @@ function explainWithAi(node) {
   const m = node.moment;
   const what = JUDGE[m.judgement];
   sendChat(what ? `Explain ${m.san} simply: why is it a ${what.toLowerCase()}, and what was better?`
-    : `Explain ${m.san} simply: what does it do, and was there something better?`, 'card');
+    : `Explain ${m.san} simply: what does it do, and was there something better?`);
 }
 
 // ---------- the account (only with a backend in config.json) ----------
@@ -1477,13 +1513,21 @@ function explainWithAi(node) {
 function renderPlan() {
   const me = account.info();
   const signed = account.signedIn();
+  const serverLogin = appConfig.backend?.session_login === true;
+  const singleAccount = appConfig.backend?.single_account === true;
+  $('plan-email-row').hidden = serverLogin;
+  $('plan-signin-help').textContent = serverLogin
+    ? 'Sign in for the coach. Your reviews stay on this device.'
+    : 'Sign in for the coach. No password: we email you a code. Your reviews stay on this device.';
+  $('plan-send').textContent = serverLogin ? 'Sign in' : 'Send me a code';
+  $('plan-delete').hidden = singleAccount;
   $('plan-out').hidden = signed;
   $('plan-in').hidden = !signed;
   if (signed && me) {
     $('plan-who').textContent = me.email || '';
-    $('plan-usage').textContent = me.owner ? 'Owner account: no limits.'
-      : `${me.active ? `Coach plan (${me.plan || 'monthly'})` : 'No plan yet'}. This month: ${me.usage.coach} of ${me.quota.coach} coach questions.`;
-    $('plan-buy').hidden = me.active;
+    $('plan-usage').textContent = me.usage_summary || (me.owner ? 'Owner account: no limits.'
+      : `${me.active ? `Coach plan (${me.plan || 'monthly'})` : 'No plan yet'}. This month: ${me.usage.coach} of ${me.quota.coach} coach questions.`);
+    $('plan-buy').hidden = singleAccount || me.active;
     const price = (plan, fallback) => appConfig.plans?.[plan] ? `${fallback} · ${appConfig.plans[plan]}` : fallback;
     $('plan-monthly').textContent = price('monthly', 'Subscribe monthly');
     $('plan-annual').textContent = price('annual', 'Subscribe yearly');
@@ -1509,8 +1553,13 @@ async function planStep(fn, busyText, doneText = '') {
   }
 }
 
-$('chat-plus-signin').onclick = () => { togglePlan(); $('plan-email').focus(); };
+$('chat-plus-signin').onclick = () => {
+  if (appConfig.backend?.session_login === true) return location.assign('/start');
+  togglePlan();
+  $('plan-email').focus();
+};
 $('plan-send').onclick = () => planStep(async () => {
+  if (appConfig.backend?.session_login === true) return location.assign('/start');
   await account.sendCode($('plan-email').value);
   $('plan-code-row').hidden = false;
   $('plan-code-actions').hidden = false;
@@ -1818,77 +1867,4 @@ document.addEventListener('keydown', (e) => {
   if (map[e.key]) { e.preventDefault(); nav(map[e.key]); } // the only keyboard shortcuts: navigation
 });
 
-// The desktop divider changes the shared board size, including Compare and the eval bar.
-function initBoardSplitter() {
-  const divider = $('board-splitter'), main = divider.parentElement;
-  const key = 'boardPanelWidth';
-  let preferred = null, drag = null;
-  try {
-    const saved = Number(localStorage.getItem(key));
-    if (Number.isFinite(saved) && saved >= 280 && saved <= 4000) preferred = saved;
-  } catch { /* resizing still works when storage is unavailable */ }
-
-  function bounds() {
-    const css = getComputedStyle(main);
-    const available = main.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
-      - $('evalbar').getBoundingClientRect().width - divider.offsetWidth - 3 * parseFloat(css.columnGap)
-      - parseFloat(css.getPropertyValue('--explanation-min'));
-    return { min: 280, max: Math.max(280, Math.floor(available)) };
-  }
-  function apply(width) {
-    if (phone.matches) return;
-    const { min, max } = bounds();
-    const size = Math.round(Math.max(min, Math.min(max, width)));
-    main.style.setProperty('--board', `${size}px`);
-    divider.setAttribute('aria-valuemin', min);
-    divider.setAttribute('aria-valuemax', max);
-    divider.setAttribute('aria-valuenow', size);
-    divider.setAttribute('aria-valuetext', `Board width ${size} pixels`);
-    cg.redrawAll(); miniA.redrawAll(); miniB.redrawAll();
-  }
-  function remember() {
-    preferred = $('board-wrap').getBoundingClientRect().width;
-    try { localStorage.setItem(key, String(preferred)); } catch { /* optional persistence */ }
-  }
-  function finish() {
-    if (!drag) return;
-    drag = null;
-    document.body.classList.remove('resizing-board');
-    if (!phone.matches) remember();
-  }
-  function update() {
-    finish();
-    main.style.removeProperty('--board');
-    if (!phone.matches) apply(preferred ?? $('board-wrap').getBoundingClientRect().width);
-  }
-  divider.addEventListener('pointerdown', e => {
-    if (phone.matches || e.button !== 0) return;
-    e.preventDefault();
-    divider.focus({ preventScroll: true });
-    drag = { id: e.pointerId, x: e.clientX, width: $('board-wrap').getBoundingClientRect().width };
-    divider.setPointerCapture(e.pointerId);
-    document.body.classList.add('resizing-board');
-  });
-  divider.addEventListener('pointermove', e => {
-    if (drag?.id === e.pointerId) apply(drag.width + e.clientX - drag.x);
-  });
-  for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) divider.addEventListener(event, finish);
-  divider.addEventListener('keydown', e => {
-    if (phone.matches || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
-    e.preventDefault(); e.stopPropagation();
-    const { min, max } = bounds();
-    const current = $('board-wrap').getBoundingClientRect().width;
-    apply(e.key === 'Home' ? min : e.key === 'End' ? max : current + (e.key === 'ArrowRight' ? 20 : -20));
-    remember();
-  });
-  divider.addEventListener('dblclick', () => {
-    preferred = null;
-    try { localStorage.removeItem(key); } catch { /* optional persistence */ }
-    update();
-  });
-  window.addEventListener('resize', update);
-  update();
-}
-
-initBoardSplitter();
 init();

@@ -25,68 +25,6 @@ let browser;
 try {
   browser=await puppeteer.launch({executablePath:chrome,headless:true,args:process.env.CI?['--no-sandbox']:[]});
 
-  // The desktop splitter changes the actual square board and explanation widths.
-  const resizePage = await browser.newPage();
-  const resizeErrors = [];
-  resizePage.on('pageerror', e => resizeErrors.push(e.message));
-  const sizes = () => resizePage.evaluate(() => {
-    const board = document.getElementById('board').getBoundingClientRect();
-    const side = document.querySelector('aside').getBoundingClientRect();
-    return { board: board.width, height: board.height, side: side.width,
-      overflow: document.documentElement.scrollWidth > innerWidth };
-  });
-  for (const width of [1200, 1920]) {
-    await resizePage.setViewport({width, height:1000});
-    await resizePage.goto(base+'/?example=the-queen-is-not-free');
-    await resizePage.waitForFunction(() => !document.getElementById('example-guide').hidden);
-    assert(await resizePage.$('#board-splitter'), 'A resize bar separates the board and explanation');
-    await resizePage.$eval('#board-splitter', e => e.dispatchEvent(new MouseEvent('dblclick', {bubbles:true})));
-    const before = await sizes();
-    const handle = await resizePage.$eval('#board-splitter', e => {const r=e.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+40};});
-    await resizePage.mouse.move(handle.x,handle.y);
-    await resizePage.mouse.down();
-    await resizePage.mouse.move(handle.x+80,handle.y,{steps:8});
-    await resizePage.mouse.up();
-    const after = await sizes();
-    assert(Math.abs(after.board-before.board-80)<2, 'Dragging right grows the board');
-    assert(Math.abs(before.side-after.side-80)<2, 'Dragging right shrinks the explanation side');
-    assert.equal(after.board,after.height,'The board stays square');
-    assert(!after.overflow,'Desktop layout fits the viewport');
-    await resizePage.reload();
-    await resizePage.waitForFunction(() => !document.getElementById('example-guide').hidden);
-    assert(Math.abs((await sizes()).board-after.board)<2,'The chosen width survives reload');
-    await resizePage.focus('#board-splitter');
-    const position = await resizePage.$eval('#context',e=>e.textContent);
-    await resizePage.keyboard.press('ArrowLeft');
-    assert(Math.abs((await sizes()).board-after.board+20)<2,'Keyboard adjusts the divider');
-    assert.equal(await resizePage.$eval('#context',e=>e.textContent),position,'Resizing does not navigate the game');
-    await resizePage.keyboard.press('End');
-    assert(!(await sizes()).overflow,'Maximum size preserves space for explanations');
-    await resizePage.keyboard.press('Home');
-    assert((await sizes()).board>=280,'Minimum size keeps the board usable');
-  }
-  await resizePage.click('#moves .card-actions button');
-  await resizePage.waitForFunction(() => !document.getElementById('compare').hidden);
-  const compareWidth = await resizePage.$eval('#board-wrap', e => e.getBoundingClientRect().width);
-  const compareHandle = await resizePage.$eval('#board-splitter', e => {const r=e.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+40};});
-  await resizePage.mouse.move(compareHandle.x,compareHandle.y);
-  await resizePage.mouse.down();
-  await resizePage.mouse.move(compareHandle.x+60,compareHandle.y,{steps:6});
-  await resizePage.mouse.up();
-  assert(Math.abs(await resizePage.$eval('#board-wrap',e=>e.getBoundingClientRect().width)-compareWidth-60)<2,
-    'Compare boards resize with the same divider');
-  await resizePage.click('#close-compare');
-  await resizePage.setViewport({width:390,height:844});
-  await resizePage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  assert.equal(await resizePage.$eval('#board-splitter',e=>getComputedStyle(e).display),'none','No desktop divider on phones');
-  assert(!(await sizes()).overflow,'Saved desktop size does not break the phone layout');
-  await resizePage.setViewport({width:900,height:800});
-  await resizePage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  assert(!(await sizes()).overflow,'A narrower desktop clamps the saved size');
-  assert.deepEqual(resizeErrors,[]);
-  await resizePage.close();
-  console.log('ok: board/explanation divider drags, persists, supports keyboard and preserves responsive layout');
-
   for(const example of catalog){
     for(const width of [1440,390]){
       const context=await browser.createBrowserContext();

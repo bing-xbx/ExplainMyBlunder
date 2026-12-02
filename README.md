@@ -10,6 +10,10 @@ Understand mistakes in your chess games, and see better moves on the board.
 
 The examples open precomputed public games inside the actual app. Follow annotated moves, use Compare, or drag a piece with “Explain moves I try” on. The review opens without full-game analysis; analyzing a new move uses Stockfish on your device.
 
+- **[Follow an annotated mistake](https://explainmyblunder.pages.dev/?example=the-undefended-pawn)** — see the arrows and labels, then step through the continuation in the Evergreen Game.
+- **[Compare a missed chance](https://explainmyblunder.pages.dev/?example=missed-winning-chance)** — use Compare to see where the played and better lines finish in Lasker–Thomas.
+- **[Try your own move](https://explainmyblunder.pages.dev/?example=the-queen-is-not-free)** — go back one move in Légal’s game, drag the knight from b8 to c6, and let Stockfish explain it.
+
 Stockfish finds the moment; code finds the concrete reason: a piece left hanging, a threat you ignored, a fork or a pin, a trapped piece, a mate. Every explained moment shows two lines side by side, what you played and the best move, each run until the position is quiet, so you see the material you lost, and the gain you missed.
 
 Everything runs on your device: Stockfish 19 lite in WebAssembly, the explanations, and your reviews (stored in the browser). There is no account and no server. Fetch your recent games from Lichess or chess.com, or paste a PGN.

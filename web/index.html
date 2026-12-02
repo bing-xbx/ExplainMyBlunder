@@ -61,8 +61,8 @@
               <h3>Account and plan</h3>
               <div id="plan">
                 <div id="plan-out">
-                  <p class="muted acc-help">Sign in for the coach. No password: we email you a code. Your reviews stay on this device.</p>
-                  <label class="acc-row">Email <input id="plan-email" type="email" autocomplete="email" spellcheck="false"></label>
+                  <p class="muted acc-help" id="plan-signin-help">Sign in for the coach. No password: we email you a code. Your reviews stay on this device.</p>
+                  <label class="acc-row" id="plan-email-row">Email <input id="plan-email" type="email" autocomplete="email" spellcheck="false"></label>
                   <div class="acc-actions"><button id="plan-send">Send me a code</button></div>
                   <label class="acc-row" id="plan-code-row" hidden>Code <input id="plan-code" inputmode="numeric" autocomplete="one-time-code"></label>
                   <div class="acc-actions" id="plan-code-actions" hidden><button id="plan-enter">Sign in</button></div>
@@ -82,7 +82,6 @@
               <h3>About</h3>
               <p><a href="/examples/">Try the app with an example game</a></p>
               <p class="muted acc-help">ExplainMyBlunder <a id="about-source" target="_blank" rel="noopener"><span id="about-version"></span></a>.</p>
-              <p id="paid-analytics-notice" class="muted acc-help" hidden>On this hosted site, we count uses of “Explain this with AI” and coach chat. These counts do not include your game, move, question, or account details.</p>
               <p class="set-links"><a id="about-star" target="_blank" rel="noopener" hidden>★ Star it on GitHub</a></p>
             </section>
             <div class="acc-actions"><button id="settings-done">Done</button></div>
@@ -90,6 +89,7 @@
         </div>
       </div>
     </div>
+    <p class="example-entry"><a href="/examples/">Try an example game →</a><span class="muted">See how it works. No account or upload needed.</span></p>
     <details id="account-setup" open>
       <summary><span id="accounts-title">Review your games</span><span class="accounts-summary muted">Lichess or chess.com · no password needed</span></summary>
       <div class="account-content">
@@ -164,6 +164,7 @@
       <section id="chat" class="sheet-chat" aria-labelledby="chat-title">
         <h2 id="chat-title" class="coach-title">Ask the AI coach <span id="coach-plus-badge" class="plus-badge" hidden>Plus</span> <span id="chat-count" class="muted"></span></h2>
         <div id="chat-body">
+        <label id="coach-selector" hidden>Coach <select id="coach-select" aria-label="Coach backend"></select></label>
         <div id="chat-plus" class="plus-card" hidden>
           <p>Ask anything about the position on your board, in plain words: why a move loses, what to play instead, each side's plan. The coach checks every move it mentions with the engine. It is part of the paid plan; everything else in this app stays free.</p>
           <a id="chat-plus-link" class="plus-link" target="_blank" rel="noopener" hidden>See the coach plan</a>
@@ -186,10 +187,7 @@
       </section>
     </div>
 
-    <div id="board-splitter" role="separator" tabindex="0" aria-label="Resize board and explanation"
-         aria-orientation="vertical" aria-controls="board-col explanation-col"
-         title="Drag to resize · Arrow keys to adjust · Double-click to reset"></div>
-    <aside id="explanation-col">
+    <aside>
       <nav id="sheet-tabs">
         <button data-sheet="explain" class="active">Explanation</button>
         <button data-sheet="engine">Engine</button>
