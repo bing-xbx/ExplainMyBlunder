@@ -258,6 +258,7 @@ try {
   // "Explain this with AI" on a card: one coach question about that move
   const before = svc.coachCalls.length;
   const answers = await page.evaluate(() => document.querySelectorAll('#chat-log .msg.assistant').length);
+  await page.click('[data-sheet="explain"]');
   const chip = await page.waitForSelector('#explain .ai-btn', { timeout: 5000 });
   await chip.click();
   await page.waitForFunction((n) => document.querySelectorAll('#chat-log .msg.assistant').length > n && !document.getElementById('chat-status').innerText,
@@ -266,6 +267,7 @@ try {
   const question = asked?.history?.at(-1)?.text || '';
   check(/^Explain \S+ simply: /.test(question), `the chip asks the coach about the move (${question})`);
   check(svc.coachCalls.length === before + 2 && svc.coachCalls[before + 1].question_id === asked.question_id, 'the chip is one coach question');
+  check(await page.evaluate(() => document.body.dataset.sheet==='chat' && document.getElementById('chat-input').getBoundingClientRect().height>0), 'The card opens the visible AI coach pane');
   check(!(await page.$('#explain .word-btn')) && !(await page.$('#plan-backup')), 'no wording button and no backup toggle any more');
 
   svc.throttled = true;
@@ -290,6 +292,19 @@ try {
   await click(page, 'plan-enter');
   await page.waitForFunction(() => document.getElementById('plan-out').hidden, { timeout: 10000 });
   check(svc.signups >= 2, 'a new email signs up, and the code signs it in');
+  // A server-managed account uses its own sign-in page rather than the email-code controls.
+  const previousBackend = config.backend;
+  config.backend = { api: '', session_login: true, single_account: true };
+  await page.reload();
+  await page.waitForFunction(() => !document.getElementById('plan-in').hidden);
+  await page.evaluate(() => document.getElementById('settings-btn').click());
+  check(await hidden(page, 'plan-delete'), 'single account: no unsupported account deletion');
+  await page.evaluate(async () => (await import('/account.js')).signOut());
+  await page.waitForFunction(() => !document.getElementById('plan-out').hidden);
+  check(await hidden(page, 'plan-email-row'), 'server login: no email-code field');
+  check((await page.$eval('#plan-send', (el) => el.textContent)) === 'Sign in', 'server login: clear sign-in action');
+  config.backend = previousBackend;
+  await page.reload();
   // A stored session from an older app version is removed and upgraded once.
   await page.evaluate(async () => (await import('/account.js')).signOut());
   await page.evaluate(() => localStorage.setItem('blunderAccount', JSON.stringify({ access: 'access-1', refresh: 'refresh-1', expires: Date.now() + 3600000 })));

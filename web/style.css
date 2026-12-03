@@ -184,7 +184,19 @@ section { background: var(--panel); border-radius: 4px; padding: 10px 12px; }
 .csec .slabel { color: #9fc3e8; font-weight: 600; }
 
 /* ---------- phone layout (portrait) ---------- */
-#strip, #sheet-tabs, #explain, #games, #settings-sheet { display: none; }
+#strip, #explain, #games, #settings-sheet { display: none; }
+#sheet-tabs { display: flex; gap: 4px; flex-wrap: wrap; position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 4px 0; }
+#sheet-tabs button { background: #3a3734; color: var(--text); min-height: 40px; padding: 8px 12px; }
+#sheet-tabs button.active { background: var(--accent); color: #111; }
+#explanation-col > .tool-panel { display: none; }
+#explanation-col > .tool-panel.tool-active { display: block; }
+body[data-tool-open="true"] #explanation-col > #engine,
+body[data-tool-open="true"] #explanation-col > #study,
+body[data-tool-open="true"] #explanation-col > .help { display: none; }
+
+@media (min-width: 821px) {
+  #sheet-tabs .phone-tool { display: none; }
+}
 
 @media (max-width: 820px) {
   :root { --board: min(calc(100vw - 12px), 600px); }
@@ -287,8 +299,10 @@ details.fold p { margin: 3px 0 0 12px; }
 .kind-allowed.theirs { background: #1f3f2a; color: #b2f2bb; }
 .kind-missed.theirs { background: #4a3b2a; color: #ffd8a8; }
 
-/* chat under the board */
-#board-col > #chat { width: var(--board); margin-top: 10px; }
+/* Review tools use the existing side panel instead of sitting below the board. */
+.tool-panel { width: 100%; max-width: none; min-width: 0; }
+.tool-panel h2 { font-size: calc(17px * var(--text-scale)); margin: 0 0 8px; }
+.tool-panel p { margin: 8px 0; }
 
 #autosync-label { display: flex; align-items: center; gap: 5px; font-size: calc(13px * var(--text-scale)); cursor: pointer; user-select: none; }
 #progress { font-size: calc(13px * var(--text-scale)); }
@@ -319,13 +333,15 @@ b.feat { color: #a5d8ff; font-weight: 700; }
 /* wide screens: two columns beside the board, engine + blunder list | move list with the explanations */
 @media (min-width: 1500px) {
   main { --explanation-min: 814px; }
-  aside { display: grid; grid-template-columns: minmax(340px, 1fr) minmax(460px, 1.6fr); grid-template-rows: auto auto 1fr; align-items: start; column-gap: 14px; row-gap: 12px; }
+  aside { display: grid; grid-template-columns: minmax(340px, 1fr) minmax(460px, 1.6fr); grid-template-rows: auto auto auto 1fr; align-items: start; column-gap: 14px; row-gap: 12px; }
+  #sheet-tabs { grid-column: 1 / -1; grid-row: 1; }
+  body[data-tool-open="true"] #explanation-col { display: flex; align-items: stretch; }
   #study { display: contents; }
-  #engine { grid-column: 1; grid-row: 1; }
+  #engine { grid-column: 1; grid-row: 2; }
   #moments, #moves { background: var(--panel); border-radius: 4px; padding: 10px 12px; overflow-y: auto; }
-  #moments { grid-column: 1; grid-row: 2; position: static; border: 0; margin: 0; max-height: calc(var(--board) - 150px); }
-  aside > .help { grid-column: 1; grid-row: 3; }
-  #moves { grid-column: 2; grid-row: 1 / span 3; max-height: calc(var(--board) + 60px); }
+  #moments { grid-column: 1; grid-row: 3; position: static; border: 0; margin: 0; max-height: calc(var(--board) - 150px); }
+  aside > .help { grid-column: 1; grid-row: 4; }
+  #moves { grid-column: 2; grid-row: 2 / span 3; max-height: calc(var(--board) + 60px); }
 }
 
 /* accounts: one button, one panel with a labelled field per site */
@@ -389,6 +405,10 @@ b.feat { color: #a5d8ff; font-weight: 700; }
 .brand-home:hover { text-decoration: underline; text-underline-offset: 4px; }
 .brand-home:focus { outline: 2px solid var(--accent); outline-offset: 4px; }
 #header-actions { display: flex; align-items: center; gap: 8px; }
+.example-entry { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0 0 12px; }
+.example-entry a { color: #c6e7ac; font-weight: 600; text-underline-offset: 3px; padding: 6px 0; }
+.example-entry a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
+.example-entry .muted { font-size: calc(12px * var(--text-scale)); }
 #account-setup, #paste-game { background: var(--panel); border: 1px solid #45423e; border-radius: 8px; padding: 12px 16px; }
 #account-setup > summary, #paste-game > summary { display: grid; grid-template-columns: 12px auto minmax(0, 1fr); align-items: baseline; gap: 10px; cursor: pointer; font-weight: 600; font-size: inherit; list-style: none; }
 #account-setup > summary::-webkit-details-marker, #paste-game > summary::-webkit-details-marker { display: none; }

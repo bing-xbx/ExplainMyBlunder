@@ -176,10 +176,10 @@ export async function init(backendConfig, changed) {
   let legacy = null;
   try { legacy = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch {}
   try { localStorage.removeItem(KEY); sessionStorage.removeItem(KEY); } catch {}
-  if (!backendConfig || !backendConfig.client_id) return;
+  if (!backendConfig || !(backendConfig.client_id || backendConfig.session_login === true)) return;
   cfg = backendConfig;
   onChange = changed || onChange;
-  if (legacy?.access && legacy?.refresh) {
+  if (!cfg.session_login && legacy?.access && legacy?.refresh) {
     try {
       let result = { AccessToken: legacy.access, RefreshToken: legacy.refresh };
       if (Date.now() >= legacy.expires) {
@@ -194,7 +194,7 @@ export async function init(backendConfig, changed) {
   let remembered = session;
   try { remembered ||= localStorage.getItem(SESSION_HINT) === '1'; } catch {}
   // Free visitors do not invoke the account service merely by opening the board.
-  if (remembered) await refreshMe();
+  if (remembered || cfg.session_login === true) await refreshMe();
   else onChange();
   // After a checkout in another tab or browser view, the plan shows up when you come back.
   document.addEventListener('visibilitychange', () => {

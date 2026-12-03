@@ -8,8 +8,10 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { renderCoachHeaders } from '../src/coach-headers.mjs';
 
 const require = createRequire(import.meta.url);
+writeFileSync('../web/_headers', renderCoachHeaders(readFileSync('src/headers.txt', 'utf8'), JSON.parse(readFileSync('../web/config.json', 'utf8'))));
 await build({ entryPoints: ['src/browser.ts'], bundle: true, format: 'esm', target: 'es2020', minify: true,
               outfile: '../web/core.js', logLevel: 'warning' });
 
@@ -21,7 +23,7 @@ copyFileSync(join(sfDir, '..', 'Copying.txt'), join(out, 'Copying.txt'));
 
 // The service worker: every file the app needs offline, and a version that changes whenever one does.
 const FILES = [
-  '/', '/app.js', '/account.js', '/paid-analytics.js', '/core.js', '/style.css', '/brand.svg', '/favicon.ico', '/favicon-gold-v1.svg', '/config.json', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png',
+  '/', '/app.js', '/account.js', '/paid-analytics.js', '/coach-client.js', '/core.js', '/style.css', '/brand.svg', '/favicon.ico', '/favicon-gold-v1.svg', '/config.json', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png',
   '/vendor/chessground/chessground.min.js', '/vendor/chessground/chessground.base.css',
   '/vendor/chessground/chessground.brown.css', '/vendor/chessground/chessground.cburnett.css',
   '/vendor/stockfish/stockfish-19-lite-single.js', '/vendor/stockfish/stockfish-19-lite-single.wasm',

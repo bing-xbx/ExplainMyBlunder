@@ -4,6 +4,7 @@
 import { Chessground } from '/vendor/chessground/chessground.min.js';
 import * as account from '/account.js';
 import { paidAnalyticsEnabled, trackPaidInteraction } from '/paid-analytics.js';
+import { createCoachClient } from '/coach-client.js';
 
 
 const GLYPH = { blunder: '??', mistake: '?', inaccuracy: '?!' };
@@ -91,28 +92,38 @@ const backend = { local: null }; // the browser analysis module when a local API
 // that sells the paid plan (null: the coach shows "Coming soon").
 // `github_url`: the "star us on GitHub" link at the bottom and in About (hidden while null).
 // `plans`: the prices shown on the Subscribe buttons (text, e.g. "$5 a month"); `paddle`: for the /pay page.
-const appConfig = { backend: null, upgrade_url: null, github_url: null, plans: null, paddle: null };
+const appConfig = { backend: null, coach: null, upgrade_url: null, github_url: null, plans: null, paddle: null };
+let coachClient = null;
 // The free app on a phone has no LLM: the chat panel points to the paid coach instead.
-const freePlan = () => !!backend.local && !account.enabled();
+const configuredCoach = () => appConfig.coach != null;
+const freePlan = () => !!backend.local && !account.enabled() && !configuredCoach();
 // With a backend in config.json, a signed-in subscriber's questions go to the paid coach.
 const coachMode = () => !!backend.local && account.enabled();
 
 async function chooseBackend() {
   const params = new URLSearchParams(location.search);
   const onPc = ['127.0.0.1', 'localhost'].includes(location.hostname);
-  if (onPc && params.get('local') !== '1') {
+  let localAvailable = false;
+  if (onPc) {
     try {
       const res = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      if (res.ok && (res.headers.get('Content-Type') || '').startsWith('application/json')) return;
+      localAvailable = res.ok && (res.headers.get('Content-Type') || '').startsWith('application/json');
     } catch (e) { /* no server: run on this device */ }
   }
-  backend.local = await import('/core.js');
+  const native = localAvailable && params.get('local') !== '1';
+  if (!native) backend.local = await import('/core.js');
   try { Object.assign(appConfig, await (await fetch('/config.json')).json()); } catch (e) { /* defaults */ }
+  if (configuredCoach()) {
+    try { coachClient = createCoachClient(appConfig.coach, { origin: location.origin, localAvailable }); }
+    catch { coachClient = null; }
+  }
+  renderCoachSelector();
   showSupport();
-  await account.init(appConfig.backend, renderPlan).catch(() => {});
-  afterCheckout();
+  await account.init(configuredCoach() ? null : appConfig.backend, renderPlan).catch(() => {});
+  if (!configuredCoach()) afterCheckout();
   $('plan-wrap').hidden = !account.enabled();
   showPlusCard();
+  if (native) return;
   document.body.classList.add('local');
   // Offline support for the installed app; disabled on localhost during development.
   if ('serviceWorker' in navigator && (!onPc || params.get('sw') === '1')) watchForUpdates();
@@ -530,7 +541,7 @@ async function init() {
     autoOpened = mine[0].id;
     await openReview(mine[0].id);
   } else {
-    load('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1');
+    await load('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1');
   }
   if (cfg.syncJob) watchSync(cfg.syncJob); // started by the server at launch
   refreshLichessGames();
@@ -1076,8 +1087,14 @@ function renderExplain() {
 }
 
 function setSheet(name) {
+  const tool = [...document.querySelectorAll('[data-tool-panel]')].find(p => p.dataset.toolPanel === name);
   document.body.dataset.sheet = name;
-  document.querySelectorAll('#sheet-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.sheet === name));
+  document.body.dataset.toolOpen = String(Boolean(tool));
+  document.querySelectorAll('[data-tool-panel]').forEach(p => p.classList.toggle('tool-active',p.dataset.toolPanel === name));
+  document.querySelectorAll('#sheet-tabs button').forEach((b) => {
+    b.classList.toggle('active', b.dataset.sheet === name);
+    b.setAttribute('aria-pressed', String(b.dataset.sheet === name));
+  });
 }
 
 // Keep the account-first introduction above the board at every screen size.
@@ -1089,13 +1106,15 @@ function placeLoader() {
   $('mygames').hidden = !phone.matches;
   if (phone.matches) { $('settings-sheet').appendChild($('settings')); $('settings').hidden = false; }
   else { $('settings-wrap').appendChild($('settings')); $('settings').hidden = true; }
-  // the chat sits under the board on wide screens, and in its own tab on a phone
-  if (phone.matches) document.querySelector('aside').appendChild($('chat'));
-  else $('board-col').appendChild($('chat'));
+  // Review tools stay beside the board; resizing never reparents an active tool.
+  if (!phone.matches && document.querySelector('#sheet-tabs button.active')?.classList.contains('phone-tool')) setSheet('explain');
   document.body.classList.toggle('phone', phone.matches);
 }
 
-document.querySelectorAll('#sheet-tabs button').forEach((b) => (b.onclick = () => setSheet(b.dataset.sheet)));
+$('sheet-tabs').addEventListener('click', event => {
+  const button = event.target.closest('button[data-sheet]');
+  if (button && $('sheet-tabs').contains(button)) setSheet(button.dataset.sheet);
+});
 phone.addEventListener('change', placeLoader);
 
 // ---------- compare ----------
@@ -1363,6 +1382,17 @@ async function showVersion() {
 }
 
 function showPlusCard() {
+  if (configuredCoach()) {
+    $('coach-plus-badge').hidden = true;
+    $('chat-plus').hidden = false;
+    $('chat-plus').querySelector('p').textContent = coachClient?.selected?.kind === 'local-chat'
+      ? 'Your local coach runs through this app on your computer. It receives your question, conversation and game context. Switching coaches starts a new conversation. Answers can contain mistakes.'
+      : 'Ask about your game, a reviewed move or a position you try. No sign-in needed. Your question, recent conversation, current position and relevant analysis go directly to the online coach. Player names and the full game are not sent automatically. Daily limits apply. Answers can contain mistakes.';
+    $('chat-plus-signin').hidden = true;
+    $('chat-plus-soon').hidden = true;
+    $('chat-plus-link').hidden = true;
+    return;
+  }
   $('coach-plus-badge').hidden = !backend.local;
   if (coachMode()) {
     $('chat-plus').hidden = account.paid();
@@ -1398,6 +1428,48 @@ function answerFreePlan(text) {
 
 const TOOL_LABEL = { engine_analyse: 'the engine', play_moves: 'the line', move_facts: 'what the move does', threats: 'the threats' };
 
+function renderCoachSelector() {
+  const select = $('coach-select');
+  select.replaceChildren();
+  for (const target of coachClient?.targets || []) {
+    const option = document.createElement('option');
+    option.value = target.id;
+    option.textContent = target.label;
+    select.appendChild(option);
+  }
+  select.value = coachClient?.selected?.id || '';
+  $('coach-selector').hidden = (coachClient?.targets.length || 0) < 2;
+  select.onchange = () => {
+    if (chat.busy || !coachClient) return;
+    coachClient.select(select.value);
+    chat.history = [];
+    $('chat-log').replaceChildren();
+    $('chat-count').textContent = '';
+    $('chat-status').textContent = 'New conversation with ' + coachClient.selected.label + '.';
+    showPlusCard();
+  };
+}
+
+async function askConfigured(question, context) {
+  if (!coachClient) throw new Error('This coach is currently unavailable.');
+  const history = chat.history.map(turn => ({...turn}));
+  if (coachClient.selected?.kind === 'local-chat') {
+    return coachClient.send({question,history,context});
+  }
+  const node = state.node;
+  const owner = node.card ? node : cardOwnerOf(node) || node.children.find(c => c.card);
+  const card = owner?.card;
+  const review = card?.start?.fen && card.lineA?.plies?.length && card.lineB?.plies?.length
+    ? { fen: card.start.fen, played: card.lineA.plies.slice(0, 12).map(p => p.uci),
+        better: card.lineB.plies.slice(0, 12).map(p => p.uci) } : null;
+  $('chat-status').textContent = 'Checking the position with the engine…';
+  const tools = backend.local || await import('/core.js');
+  const engine = await tools.runCoachTool('engine_analyse', { fen: context.board_now.fen, lines: 3 },
+    context.you, tools.coachEvaluator());
+  $('chat-status').textContent = 'Asking the coach…';
+  return coachClient.send({question,context,history,analysis:{engine,review}});
+}
+
 // The paid coach: one call per round; the server asks for engine tools, this device runs them.
 async function askCoach(history, context) {
   const question_id = crypto.randomUUID().replace(/-/g, '');
@@ -1422,15 +1494,18 @@ async function askCoach(history, context) {
 }
 
 async function sendChat(text, source = 'chat') {
+  await appReady;
   text = (text || '').trim();
   if (!text || chat.busy) return;
+  setSheet('chat');
   if (source === 'chat') trackPaidInteraction('coach_chat_submit');
   if (freePlan() || (coachMode() && !account.paid())) { answerFreePlan(text); return; }
   chat.busy = true;
+  $('coach-select').disabled = true;
   addMsg('user', text, { where: $('context').innerText });
   chat.history.push({ role: 'user', text });
   $('chat-input').value = '';
-  $('chat-status').textContent = 'Thinking, and checking with the engine…';
+  $('chat-status').textContent = configuredCoach() ? 'Asking the coach…' : 'Thinking, and checking with the engine…';
   const pending = document.createElement('div');
   pending.className = 'msg coach-pending';
   pending.setAttribute('role', 'status');
@@ -1442,7 +1517,8 @@ async function sendChat(text, source = 'chat') {
   $('chat-send').textContent = 'Waiting…';
   $('chat-send').setAttribute('aria-busy', 'true');
   try {
-    const r = coachMode() ? await askCoach(chat.history, chatContext())
+    const r = configuredCoach() ? await askConfigured(text, chatContext())
+      : coachMode() ? await askCoach(chat.history, chatContext())
       : await api('/api/chat', { history: chat.history, context: chatContext() });
     if (coachMode()) account.refreshMe();
     chat.history.push({ role: 'assistant', text: r.reply });
@@ -1457,6 +1533,7 @@ async function sendChat(text, source = 'chat') {
     $('chat-send').disabled = false;
     $('chat-send').textContent = 'Send';
     $('chat-send').setAttribute('aria-busy', 'false');
+    $('coach-select').disabled = false;
     $('chat-status').textContent = '';
   }
 }
@@ -1465,7 +1542,6 @@ async function sendChat(text, source = 'chat') {
 // the LLM rewording of the cards (2026-10-23): one paid feature, one quota.
 function explainWithAi(node) {
   if (state.node !== node) show(node);
-  if (phone.matches) setSheet('chat');
   const m = node.moment;
   const what = JUDGE[m.judgement];
   sendChat(what ? `Explain ${m.san} simply: why is it a ${what.toLowerCase()}, and what was better?`
@@ -1477,13 +1553,21 @@ function explainWithAi(node) {
 function renderPlan() {
   const me = account.info();
   const signed = account.signedIn();
+  const serverLogin = appConfig.backend?.session_login === true;
+  const singleAccount = appConfig.backend?.single_account === true;
+  $('plan-email-row').hidden = serverLogin;
+  $('plan-signin-help').textContent = serverLogin
+    ? 'Sign in for the coach. Your reviews stay on this device.'
+    : 'Sign in for the coach. No password: we email you a code. Your reviews stay on this device.';
+  $('plan-send').textContent = serverLogin ? 'Sign in' : 'Send me a code';
+  $('plan-delete').hidden = singleAccount;
   $('plan-out').hidden = signed;
   $('plan-in').hidden = !signed;
   if (signed && me) {
     $('plan-who').textContent = me.email || '';
-    $('plan-usage').textContent = me.owner ? 'Owner account: no limits.'
-      : `${me.active ? `Coach plan (${me.plan || 'monthly'})` : 'No plan yet'}. This month: ${me.usage.coach} of ${me.quota.coach} coach questions.`;
-    $('plan-buy').hidden = me.active;
+    $('plan-usage').textContent = me.usage_summary || (me.owner ? 'Owner account: no limits.'
+      : `${me.active ? `Coach plan (${me.plan || 'monthly'})` : 'No plan yet'}. This month: ${me.usage.coach} of ${me.quota.coach} coach questions.`);
+    $('plan-buy').hidden = singleAccount || me.active;
     const price = (plan, fallback) => appConfig.plans?.[plan] ? `${fallback} · ${appConfig.plans[plan]}` : fallback;
     $('plan-monthly').textContent = price('monthly', 'Subscribe monthly');
     $('plan-annual').textContent = price('annual', 'Subscribe yearly');
@@ -1509,8 +1593,13 @@ async function planStep(fn, busyText, doneText = '') {
   }
 }
 
-$('chat-plus-signin').onclick = () => { togglePlan(); $('plan-email').focus(); };
+$('chat-plus-signin').onclick = () => {
+  if (appConfig.backend?.session_login === true) return location.assign('/start');
+  togglePlan();
+  $('plan-email').focus();
+};
 $('plan-send').onclick = () => planStep(async () => {
+  if (appConfig.backend?.session_login === true) return location.assign('/start');
   await account.sendCode($('plan-email').value);
   $('plan-code-row').hidden = false;
   $('plan-code-actions').hidden = false;
@@ -1612,8 +1701,12 @@ function toGame() {
 
 document.querySelectorAll('[data-nav]').forEach((b) => (b.onclick = () => nav(b.dataset.nav)));
 $('to-game').onclick = toGame;
-$('load').onclick = () => load($('input').value);
-$('review').onclick = startReview;
+$('load').onclick = async () => {
+  const text = $('input').value;
+  await appReady;
+  return load(text);
+};
+$('review').onclick = async () => { await appReady; return startReview(); };
 $('account-form').onsubmit = async (e) => {
   e.preventDefault();
   const lichess = $('user').value.trim(), chesscom = $('user-cc').value.trim();
@@ -1685,7 +1778,7 @@ function renderMyGames() {
   const section = (text) => box.insertAdjacentHTML('beforeend', `<div class="mg-section">${text}</div>`);
   const note = (text) => box.insertAdjacentHTML('beforeend', `<p class="muted acc-help">${text}</p>`);
   const counts = (r) => `<span class="counts"><span class="j-blunder">${r.blunders}??</span> <span class="j-mistake">${r.mistakes}?</span> ✓</span>`;
-  const open = (id) => async () => { toggleMyGames(false); await openReview(id); if (phone.matches) setSheet('explain'); };
+  const open = (id) => async () => { toggleMyGames(false); await openReview(id); if (phone.matches) $('sheet-tabs').querySelector('button[data-sheet]').click(); };
   box.innerHTML = '';
   const shown = new Set();
 
@@ -1891,4 +1984,5 @@ function initBoardSplitter() {
 }
 
 initBoardSplitter();
-init();
+// Finish startup before user load/review/chat actions.
+const appReady = init();
