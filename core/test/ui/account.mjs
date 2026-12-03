@@ -17,7 +17,7 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
                 '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
 
 let config = { backend: null, upgrade_url: null, github_url: null }; // the free app first, whatever web/config.json says
-const svc = { active: false, coachCalls: [], checkouts: [], deleted: false, signups: 0, refreshes: 0, expired: false, authorizationHeaders: [] };
+const svc = { active: false, coachCalls: [], reportCalls: [], checkouts: [], deleted: false, signups: 0, refreshes: 0, expired: false, authorizationHeaders: [] };
 const AUTH = { AuthenticationResult: { AccessToken: 'access-1', RefreshToken: 'refresh-1', ExpiresIn: 3600 } };
 
 function cognito(target, body) {
@@ -39,11 +39,16 @@ function cognito(target, body) {
 
 function v1(method, path, body) {
   if (method === 'GET' && path === '/v1/me') {
-    return [200, { email: 'player@example.com', owner: false, active: svc.active, plan: svc.active ? 'monthly' : null,
+    return [200, { email: 'player@example.com', owner: svc.owner===true, active: svc.active, plan: svc.active ? 'monthly' : null,
                    usage: { coach: svc.coachCalls.length ? 1 : 0 }, quota: { coach: 30 } }];
   }
   if (!svc.active && !(method === 'POST' && path === '/v1/pay/checkout') && !(method === 'DELETE' && path === '/v1/me')) {
     return [402, { error: 'The coach is part of the paid plan.', code: 'no_subscription' }];
+  }
+  if (method === 'POST' && path === '/v1/game-report') {
+    svc.reportCalls.push(body);
+    if(svc.reportDenied) return [403,{code:'paid_required',error:'Game reports are included with Plus. Upgrade to access your report.'}];
+    return [200, {status:'done',html:'<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'"></head><body><h1>Fixture paid report</h1></body></html>'}];
   }
   if (method === 'POST' && path === '/v1/coach') {
     svc.coachCalls.push(body);
@@ -194,7 +199,7 @@ try {
   check(await free.evaluate(() => localStorage.getItem('blunderAccount') === null), 'backend null: legacy credentials are removed too');
   await free.close();
 
-  config = { backend: { api: '', region: 'us-east-1', client_id: 'testclient', cognito_url: `${base}/cognito` }, upgrade_url: null };
+  config = { backend: { api: '', region: 'us-east-1', client_id: 'testclient', cognito_url: `${base}/cognito` }, reports: {enabled:true}, upgrade_url: null };
   const page = await browser.newPage();
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('dialog', (d) => d.accept());
@@ -204,6 +209,10 @@ try {
   await page.reload();
   await page.waitForFunction(() => document.body.classList.contains('local') && !document.getElementById('plan-wrap').hidden);
   check(svc.authorizationHeaders.length === 0, 'a signed-out visitor makes no account API calls');
+  await page.waitForSelector('#sheet-tabs [data-sheet="report"]',{timeout:2000});
+  await page.click('#sheet-tabs [data-sheet="report"]');
+  check((await text(page,'game-report-access')).includes('Sign in'), 'signed out: report tab explains that sign-in is required');
+  check(svc.reportCalls.length === 0, 'signed out: no report generation request');
   check(!(await hidden(page, 'chat-plus')) && !(await hidden(page, 'chat-plus-signin')), 'signed out: the coach card offers Sign in');
   check((await ask(page, 'Why?')).includes('Sign in'), 'signed out: a question gets the sign-in pointer');
 
@@ -221,6 +230,17 @@ try {
   await page.waitForFunction(() => document.getElementById('plan-who').innerText === 'player@example.com');
   check(!(await hidden(page, 'plan-buy')) && (await text(page, 'plan-usage')).includes('No plan yet'), 'signed in, no plan: Subscribe is offered');
   check((await ask(page, 'Why?')).includes('Subscribe'), 'no plan: a question gets the subscribe pointer');
+  await page.click('#sheet-tabs [data-sheet="report"]');
+  check((await text(page,'game-report-access')).includes('Plus'), 'signed in without a plan: report tab explains the Plus requirement');
+  check(svc.reportCalls.length === 0, 'non-paid users do not start report generation');
+  const beforePhoneViewport=page.viewport();
+  await page.setViewport({width:390,height:844});
+  await page.click('#sheet-tabs [data-sheet="report"]');
+  check(await page.$eval('#game-report-access',el=>{const r=el.getBoundingClientRect();return r.width>0&&r.left>=0&&r.right<=innerWidth;}), 'the non-paid message fits the phone screen');
+  await page.click('#game-report-plan');
+  await page.waitForSelector('#plan-buy',{visible:true});
+  check(await page.$eval('#plan-buy',el=>el.getBoundingClientRect().width>0), 'the phone upgrade action opens the existing subscription options');
+  await page.setViewport(beforePhoneViewport);
 
   // Subscribe: the checkout opens in this tab at /pay (no Paddle token in this config: it says so),
   // and coming back as /?paid=1 waits until the webhook has switched the plan on
@@ -245,6 +265,19 @@ try {
   check(svc.authorizationHeaders.every((h) => h === null), 'the browser sends no bearer credentials on account API calls');
   await page.evaluate((id) => document.querySelector(`.mg-row[data-id="${id}"]`).click(), REVIEWS[0].id);
   await page.waitForFunction(() => document.querySelector('#explain .moment'));
+  await page.click('#sheet-tabs [data-sheet="report"]');
+  await page.waitForSelector('#game-report-frame');
+  const paidFrame=await(await page.$('#game-report-frame')).contentFrame();
+  await paidFrame.waitForSelector('h1');
+  check((await paidFrame.$eval('h1',e=>e.textContent))==='Fixture paid report', 'paid users receive a rendered server report');
+  check(svc.reportCalls.length===1 && svc.reportCalls[0].review.id===REVIEWS[0].id, 'paid report sends the selected game through the account API');
+  svc.reportDenied=true;
+  await page.select('#game-report-side','white');
+  await page.waitForFunction(()=>document.getElementById('game-report-access').textContent.includes('Upgrade'));
+  check(!(await hidden(page,'game-report-plan')), 'a backend paid denial offers a plan action even if the cached account looked paid');
+  check(await page.$('#game-report-frame')===null, 'backend paid denial clears the previous report');
+  svc.reportDenied=false;
+  await page.click('#sheet-tabs [data-sheet="explain"]');
   await page.evaluate(() => document.querySelector('#explain .moment').click());
   const reply = await ask(page, 'What is best here?');
   check(reply.includes('Coach says'), `the coach answers (${reply.slice(0, 40)})`);
@@ -292,11 +325,25 @@ try {
   await click(page, 'plan-enter');
   await page.waitForFunction(() => document.getElementById('plan-out').hidden, { timeout: 10000 });
   check(svc.signups >= 2, 'a new email signs up, and the code signs it in');
+  config.reports.owner_preview=true;svc.active=false;
+  await page.reload();
+  await page.waitForFunction(()=>!document.getElementById('plan-in').hidden);
+  check(await hidden(page,'plan-buy'), 'owner-only testing keeps purchases hidden for ordinary accounts');
+  check((await page.$eval('#plan-signin-help',el=>el.textContent)).includes('Game reports'), 'report preview sign-in explains the actual feature');
+  svc.active=true;
   // A server-managed account uses its own sign-in page rather than the email-code controls.
   const previousBackend = config.backend;
   config.backend = { api: '', session_login: true, single_account: true };
+  config.reports.owner_preview=true;
   await page.reload();
   await page.waitForFunction(() => !document.getElementById('plan-in').hidden);
+  await page.click('#sheet-tabs [data-sheet="report"]');
+  check((await text(page,'game-report-access')).includes('private preview'), 'owner preview explains the restriction to an otherwise paid nonowner');
+  check(await hidden(page,'game-report-plan'), 'owner preview does not offer an unconfigured purchase');
+  svc.owner=true;
+  await page.evaluate(async()=>(await import('/account.js')).refreshMe());
+  check(await hidden(page,'game-report-access'), 'the existing authority owner has preview access');
+  svc.owner=false;config.reports.owner_preview=false;
   await page.evaluate(() => document.getElementById('settings-btn').click());
   check(await hidden(page, 'plan-delete'), 'single account: no unsupported account deletion');
   await page.evaluate(async () => (await import('/account.js')).signOut());

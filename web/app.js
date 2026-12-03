@@ -5,6 +5,7 @@ import { Chessground } from '/vendor/chessground/chessground.min.js';
 import * as account from '/account.js';
 import { paidAnalyticsEnabled, trackPaidInteraction } from '/paid-analytics.js';
 import { createCoachClient } from '/coach-client.js';
+import { mountGameReport } from '/game-report.js';
 
 
 const GLYPH = { blunder: '??', mistake: '?', inaccuracy: '?!' };
@@ -92,13 +93,14 @@ const backend = { local: null }; // the browser analysis module when a local API
 // that sells the paid plan (null: the coach shows "Coming soon").
 // `github_url`: the "star us on GitHub" link at the bottom and in About (hidden while null).
 // `plans`: the prices shown on the Subscribe buttons (text, e.g. "$5 a month"); `paddle`: for the /pay page.
-const appConfig = { backend: null, coach: null, upgrade_url: null, github_url: null, plans: null, paddle: null };
+const appConfig = { backend: null, coach: null, reports: null, upgrade_url: null, github_url: null, plans: null, paddle: null };
 let coachClient = null;
+let reportUI = null;
 // The free app on a phone has no LLM: the chat panel points to the paid coach instead.
 const configuredCoach = () => appConfig.coach != null;
 const freePlan = () => !!backend.local && !account.enabled() && !configuredCoach();
 // With a backend in config.json, a signed-in subscriber's questions go to the paid coach.
-const coachMode = () => !!backend.local && account.enabled();
+const coachMode = () => !!backend.local && account.enabled() && !configuredCoach();
 
 async function chooseBackend() {
   const params = new URLSearchParams(location.search);
@@ -119,8 +121,12 @@ async function chooseBackend() {
   }
   renderCoachSelector();
   showSupport();
-  await account.init(configuredCoach() ? null : appConfig.backend, renderPlan).catch(() => {});
-  if (!configuredCoach()) afterCheckout();
+  const reportsEnabled = appConfig.reports?.enabled === true;
+  reportUI = mountGameReport({local:native, account, enabled:reportsEnabled,
+    ownerPreview:appConfig.reports?.owner_preview===true,
+    getReview:()=>state.review, openPlan:()=>account.signedIn()?togglePlan():$('chat-plus-signin').click()});
+  await account.init(configuredCoach() && !reportsEnabled ? null : appConfig.backend, renderPlan).catch(() => {});
+  if (!configuredCoach() || reportsEnabled) afterCheckout();
   $('plan-wrap').hidden = !account.enabled();
   showPlusCard();
   if (native) return;
@@ -1551,12 +1557,15 @@ function explainWithAi(node) {
 // ---------- the account (only with a backend in config.json) ----------
 
 function renderPlan() {
+  reportUI?.refreshAccess();
   const me = account.info();
   const signed = account.signedIn();
   const serverLogin = appConfig.backend?.session_login === true;
   const singleAccount = appConfig.backend?.single_account === true;
+  const reportPreview = appConfig.reports?.owner_preview === true;
   $('plan-email-row').hidden = serverLogin;
-  $('plan-signin-help').textContent = serverLogin
+  $('plan-signin-help').textContent = reportPreview
+    ? 'Sign in for Game reports in the private preview. Your saved reviews stay on this device.' : serverLogin
     ? 'Sign in for the coach. Your reviews stay on this device.'
     : 'Sign in for the coach. No password: we email you a code. Your reviews stay on this device.';
   $('plan-send').textContent = serverLogin ? 'Sign in' : 'Send me a code';
@@ -1567,7 +1576,7 @@ function renderPlan() {
     $('plan-who').textContent = me.email || '';
     $('plan-usage').textContent = me.usage_summary || (me.owner ? 'Owner account: no limits.'
       : `${me.active ? `Coach plan (${me.plan || 'monthly'})` : 'No plan yet'}. This month: ${me.usage.coach} of ${me.quota.coach} coach questions.`);
-    $('plan-buy').hidden = singleAccount || me.active;
+    $('plan-buy').hidden = singleAccount || reportPreview || me.active;
     const price = (plan, fallback) => appConfig.plans?.[plan] ? `${fallback} · ${appConfig.plans[plan]}` : fallback;
     $('plan-monthly').textContent = price('monthly', 'Subscribe monthly');
     $('plan-annual').textContent = price('annual', 'Subscribe yearly');

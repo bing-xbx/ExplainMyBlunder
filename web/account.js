@@ -122,8 +122,9 @@ function refreshSession() {
 
 // ---------- the service ----------
 
-export async function api(method, path, body) {
+export async function api(method, path, body, {signal} = {}) {
   const send = () => fetch(apiUrl(path), { method, credentials: 'same-origin',
+    signal,
     headers: { 'X-Api-Level': String(API_LEVEL), ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined });
   let res = await send();

@@ -1,5 +1,9 @@
 {
   "backend": null,
+  "reports": {
+    "enabled": true,
+    "owner_preview": true
+  },
   "coach": null,
   "upgrade_url": null,
   "paddle": {
