@@ -525,7 +525,7 @@ async function init() {
     autoOpened = mine[0].id;
     await openReview(mine[0].id);
   } else {
-    load('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1');
+    await load('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1');
   }
   if (cfg.syncJob) watchSync(cfg.syncJob); // started by the server at launch
   refreshLichessGames();
@@ -1470,6 +1470,7 @@ async function askCoach(history, context) {
 }
 
 async function sendChat(text) {
+  await appReady;
   text = (text || '').trim();
   if (!text || chat.busy) return;
   if (freePlan() || (coachMode() && !account.paid())) { answerFreePlan(text); return; }
@@ -1661,8 +1662,12 @@ function toGame() {
 
 document.querySelectorAll('[data-nav]').forEach((b) => (b.onclick = () => nav(b.dataset.nav)));
 $('to-game').onclick = toGame;
-$('load').onclick = () => load($('input').value);
-$('review').onclick = startReview;
+$('load').onclick = async () => {
+  const text = $('input').value;
+  await appReady;
+  return load(text);
+};
+$('review').onclick = async () => { await appReady; return startReview(); };
 $('account-form').onsubmit = async (e) => {
   e.preventDefault();
   const lichess = $('user').value.trim(), chesscom = $('user-cc').value.trim();
@@ -1867,4 +1872,5 @@ document.addEventListener('keydown', (e) => {
   if (map[e.key]) { e.preventDefault(); nav(map[e.key]); } // the only keyboard shortcuts: navigation
 });
 
-init();
+// Finish the initial board before a user's load/review/chat can replace it.
+const appReady = init();
