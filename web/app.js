@@ -123,6 +123,7 @@ async function chooseBackend() {
   showSupport();
   const reportsEnabled = appConfig.reports?.enabled === true;
   reportUI = mountGameReport({local:native, account, enabled:reportsEnabled,
+    anonymous:appConfig.reports?.anonymous===true, api:appConfig.reports?.api,
     ownerPreview:appConfig.reports?.owner_preview===true,
     getReview:()=>state.review, openPlan:()=>account.signedIn()?togglePlan():$('chat-plus-signin').click()});
   await account.init(configuredCoach() && !reportsEnabled ? null : appConfig.backend, renderPlan).catch(() => {});

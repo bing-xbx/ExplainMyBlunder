@@ -1,11 +1,11 @@
 // Report presentation and access messaging only. Analysis runs on the server.
-export function mountGameReport({local, account, getReview, openPlan, enabled = false, ownerPreview = false}) {
+export function mountGameReport({local, account, getReview, openPlan, enabled = false, ownerPreview = false, anonymous = false, api = '/v1/game-report'}) {
   const panel = document.createElement('section');
   panel.id = 'game-report';
   panel.className = 'tool-panel';
   panel.dataset.toolPanel = 'report';
   panel.setAttribute('aria-label','Whole-game analysis');
-  panel.innerHTML = `<h2>Game report <span class="plus-badge" ${local ? 'hidden' : ''}>Plus</span></h2>
+  panel.innerHTML = `<h2>Game report <span class="plus-badge" ${local || anonymous ? 'hidden' : ''}>Plus</span></h2>
     <p class="muted">Summary, time management and growth opportunities from your engine analysis.</p>
     <div id="game-report-access" role="status"></div>
     <button id="game-report-plan" hidden></button>
@@ -24,7 +24,7 @@ export function mountGameReport({local, account, getReview, openPlan, enabled = 
   const link=$('game-report-open'),access=$('game-report-access'),plan=$('game-report-plan');
   let game=null,request=null,generation=0,shownKey=null,blob=null,paidDenied=false;
   const active=()=>document.body.dataset.sheet==='report';
-  const allowed=()=>local || (!paidDenied && enabled && account.enabled() && account.signedIn() && account.paid() && (!ownerPreview || account.info()?.owner===true));
+  const allowed=()=>local || (enabled && anonymous) || (!paidDenied && enabled && account.enabled() && account.signedIn() && account.paid() && (!ownerPreview || account.info()?.owner===true));
   function clear() {
     generation++;request?.abort();request=null;shownKey=null;result.replaceChildren();
     link.hidden=true;link.removeAttribute('href');
@@ -80,7 +80,12 @@ export function mountGameReport({local, account, getReview, openPlan, enabled = 
       } else {
         const review=getReview();
         if(!review || review.id!==id) throw Error('Open a reviewed game first.');
-        data=await account.api('POST','/v1/game-report',{review,side:player},{signal:request.signal});
+        if(anonymous) {
+          const response=await fetch(api,{method:'POST',credentials:'omit',signal:request.signal,
+            headers:{'Content-Type':'application/json','X-Api-Level':'1'},body:JSON.stringify({review,side:player})});
+          data=await response.json();
+          if(!response.ok) throw Error('Your game report is currently unavailable. Please try again later.');
+        } else data=await account.api('POST','/v1/game-report',{review,side:player},{signal:request.signal});
       }
       if(token!==generation) return;
       const frame=document.createElement('iframe');
@@ -108,7 +113,7 @@ export function mountGameReport({local, account, getReview, openPlan, enabled = 
       status.textContent=data.cached?'Saved report reopened.':'Report ready. Explore a position to see it on the board.';
     } catch(error) {
       if(token!==generation || error.name==='AbortError') return;
-      if(['paid_required','no_subscription','preview_required'].includes(error.code)) {paidDenied=true;showAccess();return;}
+      if(!anonymous && ['paid_required','no_subscription','preview_required'].includes(error.code)) {paidDenied=true;showAccess();return;}
       status.textContent=local?error.message:'Your game report is currently unavailable. Please try again later.';
     } finally {if(token===generation) request=null;}
   }

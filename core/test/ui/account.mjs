@@ -48,7 +48,7 @@ function v1(method, path, body) {
   if (method === 'POST' && path === '/v1/game-report') {
     svc.reportCalls.push(body);
     if(svc.reportDenied) return [403,{code:'paid_required',error:'Game reports are included with Plus. Upgrade to access your report.'}];
-    return [200, {status:'done',html:'<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'"></head><body><h1>Fixture paid report</h1></body></html>'}];
+    return [200, {status:'done',html:'<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'"></head><body><h1>Fixture server report</h1></body></html>'}];
   }
   if (method === 'POST' && path === '/v1/coach') {
     svc.coachCalls.push(body);
@@ -75,6 +75,10 @@ const server = createServer((req, res) => {
       const body = raw ? JSON.parse(raw) : {};
       if (url.pathname === '/cognito') return send(...cognito(String(req.headers['x-amz-target']).split('.').pop(), body));
       svc.authorizationHeaders.push(req.headers.authorization || null);
+      if(url.pathname==='/v1/game-report' && config.reports?.anonymous===true) {
+        svc.anonymousHeaders={cookie:req.headers.cookie,authorization:req.headers.authorization};
+        return send(...v1(req.method,url.pathname,body));
+      }
       const signed = (req.headers.cookie || '').includes('test-session=opaque');
       if (url.pathname === '/v1/auth/session') {
         if (body.access !== 'access-1' || body.refresh !== 'refresh-1') return send(401, { code: 'sign_in' });
@@ -269,7 +273,7 @@ try {
   await page.waitForSelector('#game-report-frame');
   const paidFrame=await(await page.$('#game-report-frame')).contentFrame();
   await paidFrame.waitForSelector('h1');
-  check((await paidFrame.$eval('h1',e=>e.textContent))==='Fixture paid report', 'paid users receive a rendered server report');
+  check((await paidFrame.$eval('h1',e=>e.textContent))==='Fixture server report', 'paid users receive a rendered server report');
   check(svc.reportCalls.length===1 && svc.reportCalls[0].review.id===REVIEWS[0].id, 'paid report sends the selected game through the account API');
   svc.reportDenied=true;
   await page.select('#game-report-side','white');
@@ -352,6 +356,8 @@ try {
   check((await page.$eval('#plan-send', (el) => el.textContent)) === 'Sign in', 'server login: clear sign-in action');
   config.backend = previousBackend;
   await page.reload();
+  // Reload completes before app configuration on fast CI runners.
+  await page.waitForFunction(async()=>(await import('/account.js')).enabled());
   // A stored session from an older app version is removed and upgraded once.
   await page.evaluate(async () => (await import('/account.js')).signOut());
   await page.evaluate(() => localStorage.setItem('blunderAccount', JSON.stringify({ access: 'access-1', refresh: 'refresh-1', expires: Date.now() + 3600000 })));
@@ -363,6 +369,29 @@ try {
   await page.waitForFunction(() => document.body.classList.contains('local'));
   check(!(await page.evaluate(() => document.cookie.includes('test-session'))) && await page.evaluate(async () => !(await import('/account.js')).signedIn()), 'sign-out clears the server session and stays signed out after reload');
   await page.close();
+  config={backend:null,reports:{enabled:true,anonymous:true,api:'/v1/game-report'}};
+  const anonymous=await browser.newPage();
+  anonymous.on('pageerror',error=>errors.push(error.message));
+  const accountRequests=[];
+  anonymous.on('request',request=>{if(/\/cognito|\/v1\/(?:auth|me)/.test(request.url())) accountRequests.push(request.url());});
+  await anonymous.goto(`${base}/?local=1`);
+  await anonymous.waitForFunction(()=>document.body.classList.contains('local'));
+  await anonymous.evaluate(async reviews=>(await import('/core.js')).localApi('/api/import',{reviews}),REVIEWS);
+  await anonymous.reload();
+  await anonymous.waitForSelector('.mg-row[data-id="'+REVIEWS[0].id+'"]');
+  await anonymous.evaluate(id=>document.querySelector(`.mg-row[data-id="${id}"]`).click(),REVIEWS[0].id);
+  await anonymous.waitForFunction(()=>document.querySelector('#explain .moment'));
+  const beforeAnonymousCalls=svc.reportCalls.length;
+  await anonymous.click('#sheet-tabs [data-sheet="report"]');
+  await anonymous.waitForSelector('#game-report-frame');
+  const anonymousFrame=await(await anonymous.$('#game-report-frame')).contentFrame();
+  await anonymousFrame.waitForSelector('h1');
+  check((await anonymousFrame.$eval('h1',e=>e.textContent))==='Fixture server report', 'no sign-in: opening the report tab renders the server report');
+  check(svc.reportCalls.length===beforeAnonymousCalls+1 && accountRequests.length===0, 'no sign-in: one report request and no account/authentication requests');
+  check(await hidden(anonymous,'plan-wrap'), 'no sign-in: account controls stay hidden');
+  check(await hidden(anonymous,'game-report-access'), 'no sign-in: no subscription or owner-preview gate');
+  check(!svc.anonymousHeaders.cookie && !svc.anonymousHeaders.authorization, 'no sign-in: reports send no credentials');
+  await anonymous.close();
   check(!errors.length, `no page errors ${errors.join('; ')}`);
 } catch (e) {
   check(false, `error: ${e.message}`);
