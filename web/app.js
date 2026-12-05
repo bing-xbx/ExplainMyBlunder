@@ -5,12 +5,13 @@ import { Chessground } from '/vendor/chessground/chessground.min.js';
 import * as account from '/account.js';
 import { paidAnalyticsEnabled, trackPaidInteraction } from '/paid-analytics.js';
 import { createCoachClient } from '/coach-client.js';
+import { gameHighlights, materialOf } from '/highlights.js';
 import { mountGameReport } from '/game-report.js';
 
 
 const GLYPH = { blunder: '??', mistake: '?', inaccuracy: '?!' };
 const JUDGE = { blunder: 'Blunder', mistake: 'Mistake', inaccuracy: 'Inaccuracy' };
-const VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+
 // The two kinds of wrong (the Python/TS core decides which): your move gives them
 // a chance, or a better move was there and you missed it.
 const KIND = {
@@ -22,7 +23,7 @@ const kindOf = (card) => card?.kind || 'missed';
 const mineOf = (card) => card?.mine !== false;
 // What the gap is made of: pieces (material), only the engine's score (positional), or mate.
 // Positional is exactly when the card's text says material ends the same (card.evalGap).
-const natureOf = (card) => (!card ? null : card.lineA?.mate || card.lineB?.mate ? 'mate' : card.evalGap ? 'positional' : 'material');
+const natureOf = (card) => (!card ? null : card.lineA?.mate || card.lineB?.mate || card.lineA?.projectedMate || card.lineB?.projectedMate ? 'mate' : card.lineA?.openCapture || card.lineB?.openCapture ? null : card.evalGap ? 'positional' : 'material');
 // The chip for a judged move: its kind, or "explaining…" while the phone still builds the card.
 const chipFor = (m, card) => (card ? `<span class="kind kind-${kindOf(card)}${mineOf(card) ? '' : ' theirs'}">${kindLabel(card)}</span>`
   : m.pending ? '<span class="kind pending">explaining…</span>' : '');
@@ -33,6 +34,7 @@ const kindLabel = (card, kind) => {
 };
 
 const BRUSHES = {
+  opponentHighlight: { key: 'oh', color: '#4a9ed4', opacity: 0.85, lineWidth: 10 },
   played: { key: 'pl', color: '#d64545', opacity: 0.85, lineWidth: 10 },
   best: { key: 'bs', color: '#3aa655', opacity: 0.85, lineWidth: 10 },
   next: { key: 'nx', color: '#7c7c7c', opacity: 0.45, lineWidth: 9 },
@@ -194,6 +196,10 @@ function makeNode(rec, parent, kind, extra = {}) {
 
 const gameChild = (n) => n.children.find((c) => c.kind === 'game');
 const isVariation = (n) => n.kind !== 'game';
+const showMistakes = () => $('show-mistakes').checked;
+const shownJudgement = judgement => (judgement !== 'mistake' || showMistakes())
+  && (judgement !== 'inaccuracy' || state.inaccuracies);
+const visibleMoment = node => node.kind === 'game' && !shownJudgement(node.moment?.judgement) ? null : node.moment;
 
 function mainline() {
   const out = [];
@@ -249,7 +255,16 @@ function buildTree(records, review) {
     if (m.card) attachCard(n, m);
     else n.moment = m;
   }
+  if (review) markHighlights(nodes, review);
   return root;
+}
+
+function markHighlights(nodes, review) {
+  for (const node of nodes) node.highlight = null;
+  for (const item of gameHighlights(nodes.map(node => node.rec), review.moments || [])) {
+    if (item.kind === 'material_reply' && !$('show-highlights').checked) continue;
+    nodes[item.ply].highlight = item;
+  }
 }
 
 function cardOwnerOf(node) {
@@ -299,7 +314,7 @@ document.addEventListener('review-navigate', ({ detail }) => {
   if (detail?.id !== state.review?.id || !Number.isInteger(detail.ply)) return;
   const node = mainline()[detail.ply];
   if (!node) return;
-  if (['white', 'black'].includes(detail.side)) { state.you = detail.side; state.flipped = false; }
+  if (['white', 'black'].includes(detail.side)) { state.you = detail.side; state.flipped = false; renderMoments(); }
   show(node);
 });
 
@@ -392,11 +407,20 @@ async function mergeCards(id) {
     else n.moment = m;
   }
   state.review = r;
+  refreshAnnotations(main);
+}
+
+function refreshAnnotations(main) {
+  markHighlights(main, state.review);
+  if (!state.compare) renderContext();
+  renderStrip();
   renderMoments();
   renderMoves();
   renderExplain();
-  renderCaption();
-  if (!state.compare) cg.setAutoShapes(shapesFor(state.node));
+  if (!state.compare) {
+    renderCaption();
+    cg.setAutoShapes(shapesFor(state.node));
+  }
 }
 
 // You are looking at a judged move whose explanation is not ready: build that one next.
@@ -405,7 +429,7 @@ function askForCard(node) {
   if (backend.local && m?.pending && state.review) api('/api/cards/first', { id: state.review.id, index: m.index }).catch(() => {});
 }
 
-async function openReview(id) {
+async function openReview(id, ply = 0) {
   // No showError(''): this also runs when a background review finishes, and must not hide
   // an unrelated error you just got. Errors clear on your next tap instead.
   try {
@@ -413,6 +437,7 @@ async function openReview(id) {
     if (state.inaccuracies && backend.local) await api('/api/cards/inaccuracies', { id }).catch(() => {});
     const r = await api('/api/review', { id });
     setGame(r.records, r.headers, r);
+    if (Number.isSafeInteger(ply) && ply > 0 && ply < r.records.length) show(mainline()[ply]);
     renderGameList();
     watchCards(r);
   } catch (e) { showError(e.message); }
@@ -541,6 +566,11 @@ async function init() {
     }
     return;
   }
+  const link = new URLSearchParams(location.search);
+  if (link.has('review') && reviews.some(r => r.id === link.get('review'))) {
+    await openReview(link.get('review'), Number(link.get('ply')));
+    return;
+  }
   // On a machine set up for one player, open their latest reviewed game straight away.
   const names = [cfg.lichess_user, cfg.chesscom_user].filter(Boolean).map((n) => n.toLowerCase());
   const mine = names.length && reviews.filter((r) => [r.white, r.black].some((n) => names.includes((n || '').toLowerCase())));
@@ -628,6 +658,9 @@ const moveLabel = (rec, force) => {
 
 function show(node) {
   state.node = node;
+  const list = $('moments-body');
+  list.querySelector('[aria-current="true"]')?.setAttribute('aria-current', 'false');
+  if (node.kind === 'game') list.querySelector(`[data-ply="${node.rec.ply}"]`)?.setAttribute('aria-current', 'true');
   askForCard(node.moment ? node : cardOwnerOf(node));
   state.compare = null;
   const rec = node.rec;
@@ -655,8 +688,8 @@ function show(node) {
 function annotationsOf(node) {
   if (node.kind === 'game' || node.kind === 'user') {
     const items = [];
-    if (node.annot) items.push(node.annot);
-    if (node.preAnnot && node.children.some((c) => c.card)) items.push(node.preAnnot);
+    if (node.annot && visibleMoment(node)) items.push(node.annot);
+    if (node.preAnnot && node.children.some(c => c.card && c.card.start === node.preAnnot && visibleMoment(c))) items.push(node.preAnnot);
     return items;
   }
   return [node.rec];
@@ -666,9 +699,13 @@ function shapesFor(node) {
   const shapes = [];
   const tagsOn = {};
   // A judged move: the best move instead, as a green arrow (the highlighted squares already show the move played).
-  const m = node.moment;
+  const m = visibleMoment(node);
   if (m && (node.kind === 'game' || node.kind === 'user') && m.best && !m.isBest) {
     shapes.push({ orig: m.best.slice(0, 2), dest: m.best.slice(2, 4), brush: 'best' });
+  }
+  if (node.highlight?.kind === 'material_reply' && node.rec.lastMove) {
+    const [orig, dest] = node.rec.lastMove;
+    shapes.push({ orig, dest, brush: state.you && node.highlight.color !== state.you ? 'opponentHighlight' : 'best' });
   }
   const untagged = [];
   for (const src of annotationsOf(node)) {
@@ -702,16 +739,6 @@ function tagSvg(text, color, row = 0) {
   const y = 1 + row * 27;
   return `<g><rect x="1" y="${y}" rx="7" width="${w}" height="24" fill="${color}" opacity="0.95"/>` +
     `<text x="7" y="${y + 18}" font-size="17" font-family="Segoe UI, sans-serif" font-weight="700" fill="#fff">${t}</text></g>`;
-}
-
-function materialOf(rec) {
-  if (rec.material) return rec.material;
-  const out = { white: 0, black: 0 };
-  for (const ch of rec.fen.split(' ')[0]) {
-    const v = VALUES[ch.toLowerCase()];
-    if (v) out[ch === ch.toUpperCase() ? 'white' : 'black'] += v;
-  }
-  return out;
 }
 
 function renderPlayers() {
@@ -753,11 +780,12 @@ function renderContext() {
   const el = $('context');
   $('board-wrap').className = isVariation(node) ? `var-${node.kind}` : '';
   if (!isVariation(node)) {
-    const m = node.moment;
+    const m = visibleMoment(node);
     const where = node === state.root ? 'start position' : `after ${moveLabel(node.rec, true)}${node.rec.san}`;
     el.className = 'ctx-game';
-    el.innerHTML = `<b>Game</b> · ${escapeHtml(where)}` +
-      (m ? ` <span class="j-${m.judgement}">${GLYPH[m.judgement]} ${JUDGE[m.judgement]}</span>` : '');
+    el.innerHTML = `<b>Game</b> · ${escapeHtml(where)}`;
+    if (m) el.insertAdjacentHTML('beforeend', ` <span class="j-${m.judgement}">${GLYPH[m.judgement]} ${JUDGE[m.judgement]}</span>`);
+    else if (node.highlight) el.insertAdjacentHTML('beforeend', ` <span class="${moveNoteClass(node.highlight)}">${moveNoteLabel(node.highlight)}</span>`);
     return;
   }
   const delta = node.rec.delta;
@@ -778,8 +806,10 @@ function renderCaption() {
     const L = node.line;
     html = (node.k === L.cashed ? (node.kind === 'best' ? '★ ' : '⚠ ') : '') + escapeHtml(node.rec.caption || '') +
       (node.k === L.end ? ' <b>The line has settled here.</b>' : node.k > L.end ? ' <span class="muted">(after the line settled)</span>' : '');
-  } else if (node.moment) {
-    const m = node.moment;
+  } else if (node.highlight) {
+    html = `<b class="${moveNoteClass(node.highlight)}">${moveNoteLabel(node.highlight)}.</b> ${escapeHtml(node.highlight.text)}`;
+  } else if (visibleMoment(node)) {
+    const m = visibleMoment(node);
     const kind = m.isBest ? 'best' : node.card ? kindOf(node.card) : null;
     const mine = mineOf(node.card);
     html = (mine ? '' : '<span class="whose">Their move</span> ') +
@@ -796,7 +826,7 @@ function renderCaption() {
 
 function moveSpan(node, opts = {}) {
   const el = document.createElement('span');
-  const m = node.moment;
+  const m = visibleMoment(node);
   const L = node.line;
   el.className = ['mv', node === state.node ? 'current' : '', m ? `j-${m.judgement}` : '',
     L && node.k > L.end ? 'extra' : '', L && node.k === L.cashed ? (node.kind === 'best' ? 'gain' : 'loss') : '',
@@ -805,6 +835,7 @@ function moveSpan(node, opts = {}) {
   el.textContent = (opts.number && !isPass ? moveLabel(node.rec, opts.forceNumber) : '') + node.rec.san + (m ? GLYPH[m.judgement] || '' : '');
   if (isPass) el.classList.add('pass');
   if (node.rec.caption) el.title = node.rec.caption;
+  if (node.highlight) el.classList.add(...moveNoteClass(node.highlight).split(' '));
   el.onclick = () => show(node);
   return el;
 }
@@ -936,6 +967,28 @@ function commentFor(node) {
   return c;
 }
 
+function moveNoteLabel(note) {
+  if (note.kind === 'checkmate') return 'Checkmate';
+  if (note.kind === 'mating_reply') return 'Mating continuation';
+  return 'Material highlight';
+}
+
+function moveNoteClass(note) {
+  const kind = note.kind === 'material_reply' ? 'highlight-label' : 'mate-label';
+  return state.you && note.color !== state.you ? kind + ' opponent-note' : kind;
+}
+
+function highlightComment(node) {
+  const detail = document.createElement('button');
+  detail.className = 'comment';
+  detail.type = 'button';
+  detail.classList.add('move-note');
+  detail.onclick = () => jumpToMove(node);
+  detail.innerHTML = `<b class="${moveNoteClass(node.highlight)}">${moveNoteLabel(node.highlight)} · ${escapeHtml(moveLabel(node.rec, true) + node.rec.san)}</b>
+    <span class="move-note-text">${escapeHtml(node.highlight.text)}</span>`;
+  return detail;
+}
+
 function renderMoves() {
   const box = $('moves');
   box.innerHTML = '';
@@ -952,8 +1005,9 @@ function renderMoves() {
     }
     row.appendChild(moveSpan(node));
     const block = [];
-    const m = node.moment;
+    const m = visibleMoment(node);
     if (m && (node.card || !state.you || m.color === state.you)) block.push(commentFor(node)); // both sides now carry cards
+    if (node.highlight) block.push(highlightComment(node));
     for (const alt of node.parent.children) {
       if (alt.kind !== 'user') continue;
       const d = document.createElement('div');
@@ -991,7 +1045,7 @@ function renderMoves() {
   const current = box.querySelector('.mv.current');
   current?.scrollIntoView({ block: 'nearest' });
   // On a judged move, also bring its comment into view, up to the first line under it.
-  const block = state.node.moment && current?.closest('.row')?.nextElementSibling;
+  const block = (visibleMoment(state.node) || state.node.highlight) && current?.closest('.row')?.nextElementSibling;
   if (block?.classList.contains('block')) revealBelow(current, block.querySelector('.vline') || block);
 }
 
@@ -1005,39 +1059,74 @@ function revealBelow(top, bottom) {
   if (b > box.bottom) list.scrollTop += Math.min(b - box.bottom + 8, t - box.top - 4);
 }
 
+function jumpToMove(node) {
+  show(node);
+  if (phone.matches) $('board').scrollIntoView({ block: 'nearest' });
+}
+
 function renderMoments() {
   const sec = $('moments');
   const box = $('moments-body');
   const r = state.review;
   if (!r) { sec.hidden = true; return; }
-  const all = r.moments.filter((m) => (m.card || m.pending) && (state.inaccuracies || m.judgement !== 'inaccuracy'));
-  const mine = all.filter((m) => m.mine !== false);
+  const all = r.moments.filter(m => (m.card || m.pending) && shownJudgement(m.judgement));
+  const nodes = mainline();
+  const notes = nodes.filter(n => n.highlight);
+  const material = notes.filter(n => n.highlight.kind === 'material_reply');
+  const firstSide = state.you || 'white';
+  const sideCounts = (first, total) => state.you
+    ? `yours (${first}), theirs (${total - first})`
+    : `White (${first}), Black (${total - first})`;
   sec.hidden = false;
+  box.replaceChildren();
+  const addMoment = (node, label, className = '') => {
+    const row = document.createElement('div');
+    row.className = 'moment-row';
+    const move = document.createElement('button');
+    move.className = `secondary moment ${className}`;
+    move.innerHTML = label;
+    move.dataset.ply = node.rec.ply;
+    move.setAttribute('aria-current', String(node === state.node));
+    move.onclick = () => jumpToMove(node);
+    row.appendChild(move);
+    box.appendChild(row);
+  };
   const waiting = all.filter((m) => m.pending).length;
   if (waiting) {
-    // Shown whole once every explanation (yours and theirs) is ready, so the list never shifts.
     const done = all.length - waiting;
     $('moments-title').textContent = `Explaining the mistakes in this game: ${done} of ${all.length}`;
-    box.innerHTML = `<div class="moments-wait"><span class="pbar"><span class="pbar-fill" style="width:${Math.round(done / all.length * 100)}%"></span></span>` +
-      `<span class="muted">The list appears when all ${all.length} are explained. You can step through the game meanwhile.</span></div>`;
-    return;
+    box.insertAdjacentHTML('beforeend', `<div class="moments-wait"><span class="pbar"><span class="pbar-fill" style="width:${Math.round(done / all.length * 100)}%"></span></span>` +
+      `<span class="muted">Select a move below to see its position.</span></div>`);
+  } else {
+    const highlights = sideCounts(material.filter(n => n.highlight.color === firstSide).length, material.length);
+    const parts = [];
+    if ($('show-highlights').checked) parts.push(`Highlights: ${highlights}`);
+    for (const judgement of ['blunder', 'mistake', 'inaccuracy']) {
+      if (!shownJudgement(judgement)) continue;
+      const moves = all.filter(m => m.judgement === judgement);
+      const label = { blunder: 'Blunders', mistake: 'Mistakes', inaccuracy: 'Inaccuracies' }[judgement];
+      parts.push(`${label}: ${sideCounts(moves.filter(m => m.color === firstSide).length, moves.length)}`);
+    }
+    $('moments-title').textContent = parts.join(' · ');
   }
-  $('moments-title').textContent = r.you
-    ? `${state.inaccuracies ? 'Blunders, mistakes and inaccuracies' : 'Blunders and mistakes'}: yours (${mine.length}), theirs (${all.length - mine.length}) · click to jump`
-    : `${state.inaccuracies ? 'Blunders, mistakes and inaccuracies' : 'Blunders and mistakes'} (${all.length}) · click to jump`;
-  box.innerHTML = '';
-  if (!all.length) box.insertAdjacentHTML('beforeend', '<div class="muted">None found. Clean game.</div>');
-  for (const m of all) {
-    const isMine = m.mine !== false;
+  if (!all.length && !notes.length) box.insertAdjacentHTML('beforeend', '<div class="muted">No annotated moves found.</div>');
+  const judged = new Map(all.map(m => [m.index, m]));
+  nodes.forEach((node, index) => {
+    if (node.highlight) {
+      const who = node.parent.rec.turn;
+      const side = state.you ? (who === state.you ? 'Your move' : 'Opponent’s move') :
+        (who === 'white' ? 'White' : 'Black');
+      addMoment(node, `<b>${escapeHtml(moveLabel(node.rec, true) + node.rec.san)}</b> <span class="${moveNoteClass(node.highlight)}">${side} · ${moveNoteLabel(node.highlight)}</span>`);
+      return;
+    }
+    const m = judged.get(index);
+    if (!m) return;
+    const isMine = !state.you || m.color === state.you;
     const { n, white } = moveNumber(m.index);
-    const el = document.createElement('div');
-    el.className = `moment j-${m.judgement}${isMine ? '' : ' theirs'}`;
-    el.innerHTML = `<span class="mnum">${n}${white ? '.' : '…'}</span> <b>${escapeHtml(m.san)}${GLYPH[m.judgement]}</b> ` +
+    addMoment(node, `<span class="mnum">${n}${white ? '.' : '…'}</span> <b>${escapeHtml(m.san)}${GLYPH[m.judgement]}</b> ` +
       `${chipFor(m, m.card)} ` +
-      `<span class="muted">best ${escapeHtml(m.bestSan)}</span>`;
-    el.onclick = () => show(mainline()[m.index]);
-    box.appendChild(el);
-  }
+      `<span class="muted">best ${escapeHtml(m.bestSan)}</span>`, `j-${m.judgement}${isMine ? '' : ' theirs'}`);
+  });
 }
 
 // ---------- phone layout: move strip, explanation panel, tabs ----------
@@ -1066,12 +1155,16 @@ function renderExplain() {
   const box = $('explain');
   box.innerHTML = '';
   const node = state.node;
+  if (node.highlight) {
+    box.appendChild(highlightComment(node));
+    return;
+  }
   const owner = node.moment ? node : cardOwnerOf(node) || node.children.find((c) => c.card);
-  if (owner?.moment) {
+  if (owner && visibleMoment(owner)) {
     box.appendChild(commentFor(owner));
     return;
   }
-  const judged = mainline().filter((n) => n.card || n.moment?.pending);
+  const judged = mainline().filter(n => visibleMoment(n) && (n.card || n.moment.pending));
   const waiting = judged.filter((n) => n.moment?.pending).length;
   if (waiting) {
     box.innerHTML = `<p class="muted">No mistake at this move. The list of mistakes appears when all ${judged.length} are explained ` +
@@ -1277,7 +1370,7 @@ function lineForChat(start) {
   const out = [];
   for (let n = start; n; n = n.children[0]) {
     out.push({ move: moveLabel(n.rec, out.length === 0) + n.rec.san, what_happens: n.rec.caption || '',
-               material_change_for_you: n.rec.delta, settled_here: !!(n.line && n.k === n.line.end) });
+               material_change_for_you: n.rec.delta, settled_here: !!(n.line && !n.line.openCapture && n.k === n.line.end) });
     if (n.line && n.k >= n.line.end) break;
   }
   return out;
@@ -1753,6 +1846,19 @@ $('edit-accounts').onclick = () => {
 };
 $('settings-btn').onclick = () => toggleSettings();
 $('settings-done').onclick = () => (phone.matches ? setSheet('explain') : toggleSettings(false));
+for (const [id, key] of [['show-mistakes', 'showMistakes'], ['show-highlights', 'showHighlights']]) {
+  const control = $(id);
+  control.checked = localStorage.getItem(key) !== '0';
+  control.onchange = () => {
+    localStorage.setItem(key, control.checked ? '1' : '0');
+    if (!state.review) return;
+    if (id === 'show-mistakes' && !control.checked) {
+      const owner = state.compare || cardOwnerOf(state.node);
+      if (owner?.kind === 'game' && !visibleMoment(owner)) show(owner);
+    }
+    refreshAnnotations(mainline());
+  };
+}
 $('inaccuracies').onchange = async (e) => {
   e.target.blur();
   const cfg = await saveSettings({ explain_inaccuracies: e.target.checked });

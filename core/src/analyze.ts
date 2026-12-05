@@ -99,6 +99,10 @@ export async function findMoments(startFen: string, moves: string[], evaluator: 
         if (top) Object.assign(before, { best: top.move, pv: top.pv });
       }
       const best = before.best ?? null;
+      if (best === moves[i]) {
+        board.push(move);
+        continue;
+      }
       const wcBefore = povWc(before, color), wcAfter = povWc(after, color);
       moments.push({
         index: i + 1,

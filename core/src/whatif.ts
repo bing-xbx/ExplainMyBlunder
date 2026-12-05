@@ -28,7 +28,12 @@ export async function explainTry(fen: string, uciStr: string, evaluator: Evaluat
   const card = await explainPosition(board, move, alt, evaluator);
   if (isBest) {
     card.kind = 'best';
-    card.summary = `${board.san(move)} is the engine's top move. The other line shows the next best, ${board.san(alt)}, for comparison.`;
+    if (!sameMove(alt, move)) {
+      card.summary = `${board.san(move)} is the engine's top move. The other line shows the next best, ${board.san(alt)}, for comparison.`;
+    } else {
+      card.summary = board.legalMoves().length === 1 ? `${board.san(move)} is the only legal move.`
+        : `The engine returned only ${board.san(move)} for this position.`;
+    }
   }
   return {
     index: null, ply: board.ply() + 1, color,

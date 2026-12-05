@@ -147,6 +147,26 @@ try {
         await page.screenshot({path:join(web,'examples',example.slug,'preview.png')});
       }
       await page.click('#close-compare');
+      if(example.slug==='the-queen-is-not-free'){
+        const order = await page.$$eval('#moments-body button', buttons => buttons.map(b => Number(b.dataset.ply)));
+        assert.deepEqual(order, [...order].sort((a,b) => a-b), 'Annotated moves stay in game order');
+        for(const [san, label, lesson] of [['Bxf7+', 'Mating continuation', 'delivers checkmate with Nd5#'], ['Nd5#', 'Checkmate', 'delivered checkmate']]){
+          await page.$$eval('#moments-body button', (buttons, san, label) => {
+            const target = buttons.find(b => b.textContent.includes(san) && b.textContent.includes(label) && !b.querySelector('.highlight-label'));
+            if (!target) throw Error('Missing good move ' + san);
+            target.click();
+          }, san, label);
+          assert((await page.$eval('#caption',e=>e.textContent)).includes(lesson));
+          await page.click('[data-nav="prev"]');
+          await page.$$eval('#moves button.move-note', (comments, san) => {
+            const button = comments.find(b => b.querySelector('b').textContent.includes(san));
+            if (!button) throw Error('Missing clickable move annotation ' + san);
+            button.click();
+          }, san);
+          assert((await page.$eval('#moves .mv.current',e=>e.textContent)).includes(san));
+          assert((await page.$eval('#moments-body [aria-current="true"]',e=>e.textContent)).includes(san));
+        }
+      }
       // Reopen the selected moment before trying another move.
       await page.goto(base+'/?example='+example.slug);
       await page.waitForFunction(()=>!document.getElementById('example-guide').hidden);

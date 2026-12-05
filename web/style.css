@@ -99,6 +99,9 @@ section { background: var(--panel); border-radius: 4px; padding: 10px 12px; }
 
 .sec-title { font-weight: 600; margin-bottom: 6px; }
 .moment { cursor: pointer; padding: 3px 6px; border-radius: 3px; }
+.mate-label { color: #c4b5eb; }
+.highlight-label { color: #8ce99a; }
+.moment-row button { min-height: 36px; text-align: left; }
 .moment:hover { background: #4a4743; }
 .mnum { color: var(--muted); font-family: Consolas, monospace; }
 
@@ -467,3 +470,8 @@ button:disabled { opacity: .6; cursor: default; }
 #example-guide p { margin: 5px 0; }
 #example-guide a { color: #c6e7ac; margin-left: 8px; }
 #example-guide .muted { font-size: 13px; }
+
+.highlight-label.opponent-note, .mate-label.opponent-note { color: #83c8ff; }
+.move-note { display: block; text-align: left; width: 100%; cursor: pointer; font: inherit; color: inherit; }
+.move-note-text { display: block; margin-top: .3em; }
+.moment[aria-current="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }

@@ -234,17 +234,19 @@ const samePiece = (a?: { role: Role; color: Color }, b?: { role: Role; color: Co
   (!a && !b) || (!!a && !!b && a.role === b.role && a.color === b.color);
 
 /** 4c: why the best move's idea no longer works in `now` (same side to move as `before`). */
-export function whyGone(before: Board, now: Board, idea: Mv, ideaThreat: Facts | null): Facts {
+export function whyGone(before: Board, now: Board, idea: Mv, ideaThreat: Facts | null, afterPlayed?: Board): Facts {
   const color = before.turn;
   const piece = before.pieceAt(idea.from)!;
   const out: Facts = { idea: before.san(idea), ideaFrom: sq(idea.from), ideaTo: sq(idea.to) };
   const nowPiece = now.pieceAt(idea.from);
   if (!samePiece(nowPiece, piece)) {
-    let movedTo: string | null = null;
-    for (const s of now.pieces(piece.role, color)) {
-      if (!before.pieceAt(s) || !samePiece(before.pieceAt(s), piece)) movedTo = sq(s);
+    if (!afterPlayed) return { ...out, reason: 'origin_changed', square: sq(idea.from), piece: NAMES[piece.role] };
+    if (samePiece(afterPlayed.pieceAt(idea.from), piece)) {
+      return Object.assign(out, { reason: 'piece_gone', square: sq(idea.from), piece: NAMES[piece.role] });
     }
-    return Object.assign(out, { reason: movedTo ? 'moved_away' : 'piece_gone', square: movedTo || sq(idea.from), piece: NAMES[piece.role] });
+    const destinations = afterPlayed.occupiedCo(color).diff(before.occupiedCo(color));
+    const destination = [...destinations].find(s => samePiece(afterPlayed.pieceAt(s), piece)) ?? idea.from;
+    return Object.assign(out, { reason: 'moved_away', square: sq(destination), piece: NAMES[piece.role] });
   }
   const victim = before.pieceAt(idea.to);
   if (victim && victim.color !== color && !samePiece(now.pieceAt(idea.to), victim)) {

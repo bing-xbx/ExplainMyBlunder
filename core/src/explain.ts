@@ -1,5 +1,5 @@
 // Compare the played move with the best move, following both lines to a quiet position.
-import { Board, Mv, moveFromUci, sq, squareFile, uci } from './board';
+import { Board, Mv, between, moveFromUci, sq, squareFile, uci } from './board';
 import type { Color } from './board';
 import type { Evaluator } from './engine';
 import { povWc, round1 } from './analyze';
@@ -10,8 +10,7 @@ import { applyMarks, gaveUp, gone, lost, points, signed } from './reasons';
 import * as position from './position';
 
 export const LINE_CAP = 12;
-// When material ends level in both lines, show only this many plies: playing on just to
-// reach "the edge is positional" made the longest lines in the app.
+// Legacy length for display previews. Explanations use the settled board.
 export const LEVEL_PLIES = 4;
 const QUIET_WINDOW = 4;
 
@@ -22,25 +21,33 @@ export interface PlayedLine {
   delta: number;
   cashed: number | null;
   mate: boolean;
+  openCapture?: string;
+  projectedMate?: number;
 }
 
 export const diffFor = (mat: { white: number; black: number }, color: Color) =>
   color === 'white' ? mat.white - mat.black : mat.black - mat.white;
 
 /** `first`, then engine best moves for both sides, up to `cap` plies. */
-export async function playOut(board: Board, first: Mv, evaluator: Evaluator, cap = LINE_CAP): Promise<Mv[]> {
+export async function playOut(board: Board, first: Mv, evaluator: Evaluator, cap = LINE_CAP,
+                              evidence?: { projectedMate?: number }): Promise<Mv[]> {
   const b = board.copy();
   b.push(first);
   const moves = [first];
   while (moves.length < cap && !b.isGameOver()) {
     const lines = await evaluator.evaluate(b);
     if (!lines.length) break;
+    if (moves.length === 1 && evidence && lines[0].mate) {
+      evidence.projectedMate = board.turn === 'white' ? lines[0].mate : -lines[0].mate;
+    }
+    const previousLength = moves.length;
     for (const u of lines[0].pv) {
       const move = moveFromUci(u);
       if (moves.length >= cap || b.isGameOver() || !b.isLegal(move)) break;
       b.push(move);
       moves.push(move);
     }
+    if (moves.length === previousLength) break;
   }
   return moves;
 }
@@ -64,7 +71,7 @@ export function words(mine: boolean): Record<string, string> {
     : { M: 'They', m: 'they', mm: 'them', my: 'their', O: 'You', o: 'you', om: 'you', their: 'your' };
 }
 
-/** Show the line only up to `end`; the rest stays in `extra` (greyed, still clickable). */
+/** Build a display preview. Its endpoint can fall in the middle of an exchange. */
 export function clamp(line: PlayedLine, end: number): PlayedLine {
   if (end >= line.end) return line;
   const plies = [...line.plies, ...line.extra];
@@ -79,7 +86,7 @@ export async function evalGap(afterPlayed: Board, afterBest: Board, evaluator: E
     const lines = await evaluator.evaluate(b);
     if (!lines.length) return null;
     const top = lines[0];
-    if (top.mate !== null) return (top.mate > 0) === (you === 'white') ? 100 : -100;
+    if (top.mate !== null) return null;
     const cp = you === 'white' ? top.cp! : -top.cp!;
     return round1(cp / 100);
   };
@@ -110,7 +117,8 @@ export function describe(board: Board, move: Mv, you: Color, mine = true): strin
 
 export async function buildLine(board: Board, first: Mv, evaluator: Evaluator, you: Color, minPlies = 1, cap = LINE_CAP,
                                 mine = true): Promise<[PlayedLine, Board[], Mv[]]> {
-  const moves = await playOut(board, first, evaluator, cap);
+  const evidence: { projectedMate?: number } = {};
+  const moves = await playOut(board, first, evaluator, cap, evidence);
   const boards = [board.copy()];
   for (const m of moves) {
     const nb = boards[boards.length - 1].copy();
@@ -142,6 +150,15 @@ export async function buildLine(board: Board, first: Mv, evaluator: Evaluator, y
     cashed = k;
   }
   const line: PlayedLine = { plies: plies.slice(0, end), extra: plies.slice(end), end, delta: final - diffs[0], cashed, mate: boards[end].isCheckmate() };
+  if (!boards[end].isGameOver()) {
+    Object.assign(line, evidence);
+    const last = moves[end - 1];
+    if (end === moves.length && boards[end - 1].isCapture(last) &&
+        boards[end].legalMoves().some(reply => reply.to === last.to && boards[end].isCapture(reply))) {
+      line.openCapture = sq(last.to);
+      line.cashed = null;
+    }
+  }
   return [line, boards, moves];
 }
 
@@ -155,38 +172,39 @@ export function classify(a: PlayedLine, b: PlayedLine, lostR: Facts | null): 'al
   return lostR ? 'allowed' : 'missed';
 }
 
+function materialChange(delta: number, subject: string): string {
+  if (delta === 0) return 'the material balance is unchanged';
+  return `${subject} ${delta > 0 ? 'gain' : 'lose'} ${points(Math.abs(delta))} of material`;
+}
+
 export function summarize(kind: string, A: PlayedLine, B: PlayedLine, playedSan: string, bestSan: string,
                           gap: Facts | null = null, mine = true): string {
-  const a = A.delta, b = B.delta;
   const w = words(mine);
-  const them = w.om, their = w.their;
-  if (kind === 'allowed') {
-    if (A.mate) return `${playedSan} lets ${them} force checkmate. ${bestSan} avoids it.`;
-    if (a < 0) {
-      const instead = b === 0 ? `${bestSan} keeps material level.`
-        : b > 0 ? `With ${bestSan} ${w.m} would come out ${points(b)} up instead.`
-        : `${bestSan} loses less (${points(-b)}).`;
-      return `${playedSan} lets ${them} win material: with ${their} best replies ${w.m} lose ${points(-a)}. ${instead}`;
+  if (A.mate || B.mate || A.projectedMate || B.projectedMate || A.openCapture || B.openCapture) {
+    return ([[playedSan, A], [bestSan, B]] as const).map(([san, line]) => {
+      if (line.projectedMate) {
+        const who = line.projectedMate > 0 ? w.mm : w.om;
+        return `After ${san}, the engine finds mate in ${Math.abs(line.projectedMate)} for ${who}.`;
+      }
+      if (line.openCapture) return `After ${san}, the line ends with a recapture still available on ${line.openCapture}.`;
+      if (!line.mate) return `Compare the continuation after ${san}.`;
+      const last = line.plies[line.plies.length - 1].san;
+      const who = line.plies.length % 2 ? w.m : w.o;
+      return `After ${san}, ${who} deliver checkmate with ${last} in the engine line.`;
+    }).join(' ');
+  }
+  let text = A.delta === B.delta
+    ? `After ${playedSan} and after ${bestSan}, ${materialChange(A.delta, w.m)} in the lines shown.`
+    : `After ${playedSan}, ${materialChange(A.delta, w.m)} in the engine line. After ${bestSan}, ${materialChange(B.delta, w.m)}.`;
+  for (let i = 1; i < A.plies.length; i++) {
+    const capture = A.plies[i - 1], reply = A.plies[i];
+    if (capture.facts.captures === 'queen' && reply.facts.captures === 'queen' &&
+        capture.uci.slice(2, 4) === reply.uci.slice(2, 4)) {
+      text += ` In the line after ${playedSan}, ${capture.san} ${reply.san} trades queens.`;
+      break;
     }
-    if (gap) {
-      return `${playedSan} gives ${them} a strong reply, even though material ends level: the engine rates it ` +
-        `${signed(gap.afterPlayed)} for ${w.mm} after ${playedSan} against ${signed(gap.afterBest)} after ${bestSan}.`;
-    }
-    return `${playedSan} gives ${them} a strong reply, even though material ends level. ${bestSan} avoids it.`;
   }
-  const missed = mine ? 'You missed' : 'They missed';
-  if (B.mate) return `${missed} ${bestSan}, which forces checkmate.`;
-  if (b > a) {
-    if (a === 0) return `${missed} ${bestSan}, which wins ${points(b)}. ${playedSan} loses nothing, but that chance is gone.`;
-    if (a > 0) return `${missed} ${bestSan}, which wins ${points(b)}; ${playedSan} wins only ${points(a)}.`;
-    return `${missed} ${bestSan}, which wins ${points(b)}; after ${playedSan} ${w.m} are ${points(-a)} down.`;
-  }
-  if (gap) {
-    return `${missed} a better move: the engine prefers ${bestSan}. No material changes hands either way, but the engine ` +
-      `rates the position after ${playedSan} at ${signed(gap.afterPlayed)} for ${w.mm} and after ${bestSan} at ` +
-      `${signed(gap.afterBest)}, so the gain comes later than these moves.`;
-  }
-  return `${missed} a better move: the engine prefers ${bestSan}. Material ends the same, so the difference is in the position, not the pieces.`;
+  return gap ? text + ` The engine rates ${playedSan} at ${signed(gap.afterPlayed)} for ${w.mm} and ${bestSan} at ${signed(gap.afterBest)}.` : text;
 }
 
 // Was the best move the only one, or one of several? From the engine's top 3 moves before the
@@ -211,8 +229,8 @@ const orList = (items: string[]) => (items.length === 1 ? items[0] : `${items.sl
 
 export function alternativesText(alts: Facts | null, playedSan: string, bestSan: string): string | null {
   if (!alts) return null;
-  if (alts.only) return `Only ${bestSan} held here.`;
-  if (alts.held.length >= 2) return `Several moves held here (${orList(alts.held)}); ${playedSan} was not one of them.`;
+  if (alts.only) return `The engine rates ${bestSan} well above its next choice.`;
+  if (alts.held.length >= 2) return `The engine gives similar scores to ${orList(alts.held)}.`;
   return null;
 }
 
@@ -247,14 +265,11 @@ export function passLine(board: Board, threat: Facts, you: Color, mine = true): 
 export async function explainPosition(board: Board, played: Mv, best: Mv, evaluator: Evaluator, mine = true): Promise<Facts> {
   const you = board.turn;
   const playedSan = board.san(played), bestSan = board.san(best);
-  let [lineA, boardsA, movesA] = await buildLine(board, played, evaluator, you, 2, LINE_CAP, mine);
-  let [lineB, boardsB, movesB] = await buildLine(board, best, evaluator, you, 1, LINE_CAP, mine);
+  const [lineA, boardsA, movesA] = await buildLine(board, played, evaluator, you, 2, LINE_CAP, mine);
+  const [lineB, boardsB, movesB] = await buildLine(board, best, evaluator, you, 1, LINE_CAP, mine);
   let gap: Facts | null = null;
   if (lineA.delta === lineB.delta && !(lineA.mate || lineB.mate)) {
-    // Material ends the same either way, so playing on only reaches "it is positional".
     gap = await evalGap(boardsA[1], boardsB[1], evaluator, you);
-    lineA = clamp(lineA, LEVEL_PLIES);
-    lineB = clamp(lineB, LEVEL_PLIES);
   }
   const start: Facts = { ...positionRecord(board, board.ply(), null, null), material: material(board),
                          diff: diffFor(material(board), you), annotations: [], arrows: [] };
@@ -274,7 +289,15 @@ export async function explainPosition(board: Board, played: Mv, best: Mv, evalua
   if (gaveR.idea && boardsB.length > 1) passes.idea = passLine(boardsB[1], gaveR.idea, you, mine);
   if (lostR && lostR.kind === 'ignored_threat') passes.threat = passLine(board, lostR.threat, you, mine);
   const alts = await alternatives(board, played, best, evaluator, you);
-  let summary = summarize(kind, lineA, lineB, playedSan, bestSan, gap, mine);
+  const comparison = lineB.delta < lineA.delta && !lineA.mate && !lineB.mate
+    ? await evalGap(boardsA[1], boardsB[1], evaluator, you) : gap;
+  let summary = summarize(kind, lineA, lineB, playedSan, bestSan, comparison, mine);
+  if (lineA.mate && lineA.end === 2) {
+    const reply = movesA[1];
+    if (between(reply.from, reply.to).has(best.to) && !boardsB[1].isLegal(reply)) {
+      summary += ` ${bestSan} blocks the path from ${sq(reply.from)} to ${sq(reply.to)}.`;
+    }
+  }
   const altText = alternativesText(alts, playedSan, bestSan);
   if (altText) summary = `${summary} ${altText}`;
   return {

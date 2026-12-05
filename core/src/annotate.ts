@@ -21,7 +21,7 @@ export function caption(base: string, facts: Facts, mover: Color, you: Color, mi
       const to = ln.absolute ? 'king' : `${ln.behindPiece} on ${ln.behind}`;
       extra.push(`It pins ${victimOwner} ${ln.pinnedPiece} on ${ln.pinned} to the ${to}.`);
     } else {
-      extra.push(`A skewer: ${victimOwner} ${ln.frontPiece} on ${ln.front} must move and the ${ln.behindPiece} on ${ln.behind} behind it falls.`);
+      extra.push(`A skewer: ${victimOwner} ${ln.frontPiece} on ${ln.front} is attacked, with the ${ln.behindPiece} on ${ln.behind} behind it.`);
     }
   }
   for (const d of (facts.discovered || []).slice(0, 1)) {

@@ -110,7 +110,7 @@
       ],
       [
         36,
-        38
+        37
       ]
     ],
     "mate": [
@@ -132,7 +132,9 @@
         "d5",
         "exd6",
         "cxd6",
-        "Re3"
+        "Re3",
+        "O-O",
+        "Bxd3"
       ]
     ],
     "guide": "The pawn on b5 is marked on the board. Click Bxb5 in “After your move, best play” to see the capture, then follow the green Better was line."

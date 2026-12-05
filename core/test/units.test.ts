@@ -2,7 +2,7 @@
 // test_explain.py) that need no engine.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  Board, InputError, classify, describe as describeMove, diffFor, hanging, judge, linesThrough, load, material, moveFacts,
+  Board, InputError, buildLine, moveFromUci, classify, describe as describeMove, diffFor, hanging, judge, linesThrough, load, material, moveFacts,
   parseGameLink, parseSq, passLine, pgnFromLink, play, povWc, promotes, runCoachTool, see, settlePoint, summarize, trapped, whyGone,
 } from '../src';
 
@@ -45,9 +45,11 @@ describe('detect', () => {
   it('why the idea is gone: moved away', () => {
     const before = Board.fromFen(SHILLING_BEFORE);
     const now = before.copy();
-    for (const san of ['Nxe5', 'Qg5']) now.push(now.legalMoves().find((m) => now.san(m) === san)!);
+    now.push(now.legalMoves().find((m) => now.san(m) === 'Nxe5')!);
+    const middle = now.copy();
+    now.push(now.legalMoves().find((m) => now.san(m) === 'Qg5')!);
     const idea = before.legalMoves().find((m) => before.san(m) === 'Nxd4')!;
-    const why = whyGone(before, now, idea, null);
+    const why = whyGone(before, now, idea, null, middle);
     expect([why.reason, why.square]).toEqual(['moved_away', 'e5']);
   });
   it('hanging pieces are listed highest square first (python-chess order)', () => {
@@ -144,14 +146,26 @@ describe('explain (no engine)', () => {
     const m = Board.fromFen('6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1');
     expect(describeMove(m, m.legalMoves().find((x) => m.san(x) === 'Rd8#')!, 'black')).toBe('They move the rook to d8: checkmate.');
   });
+  it('keeps unresolved recaptures and projected mate separate from settled material', async () => {
+    const board = Board.fromFen('4k3/8/4p3/3n4/2P5/8/8/4K3 w - - 0 1');
+    const shortPV = { evaluate: async () => [{ move: 'h2d2', cp: null, mate: -7, pv: ['h2d2'] }] };
+    const [capture] = await buildLine(board, moveFromUci('c4d5'), shortPV, 'white', 1, 1);
+    expect(capture.openCapture).toBe('d5');
+    expect(capture.cashed).toBeNull();
+    const checked = Board.fromFen('8/8/8/8/8/5k2/7r/7K w - - 0 1');
+    const [mate] = await buildLine(checked, moveFromUci('h1g1'), shortPV, 'white', 1, 2);
+    const [draw] = await buildLine(checked, moveFromUci('h1h2'), shortPV, 'white');
+    expect(mate.projectedMate).toBe(-7);
+    expect(summarize('allowed', mate, draw, 'Kg1', 'Kxh2', null, false)).toContain('mate in 7 for you');
+  });
   it('summary wording', () => {
     const line = (delta: number) => ({ delta, mate: false, plies: [], extra: [], end: 1, cashed: null });
     expect(classify(line(-3), line(0), null)).toBe('allowed');
     const s = summarize('allowed', line(-3), line(0), 'Nxe5', 'Nxd4');
-    expect(s).toContain('lets them win material');
-    expect(s).toContain('Nxd4 keeps material level');
+    expect(s).toContain('you lose 3 points');
+    expect(s).toContain('After Nxd4, the material balance is unchanged');
     expect(classify(line(0), line(3), null)).toBe('missed');
-    expect(summarize('missed', line(0), line(3), 'a3', 'Bxf7+')).toContain('You missed Bxf7+, which wins 3 points');
+    expect(summarize('missed', line(0), line(3), 'a3', 'Bxf7+')).toContain('After Bxf7+, you gain 3 points');
     expect(classify(line(0), line(0), { kind: 'tactic' })).toBe('allowed');
     expect(s).not.toContain('Line A');
   });
