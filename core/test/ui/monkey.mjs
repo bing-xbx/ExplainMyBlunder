@@ -51,6 +51,11 @@ function serve() {
   const server = createServer((req, res) => {
     if (req.method !== 'GET') { res.writeHead(405).end(); return; }
     const path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^([/\\])+/, '');
+    // This suite exercises the standalone board. The account suite exercises the coach with a mock.
+    if (path === 'config.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ backend: null, coach: null, reports: null }));
+      return;
+    }
     const file = join(WEB, path || 'index.html');
     if (!file.startsWith(WEB) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404).end(); return; }
     // the isolation headers of web/_headers, so the multi-threaded engine is the one tested

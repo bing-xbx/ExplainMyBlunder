@@ -46,19 +46,30 @@ const chrome = [process.env.CHROME_PATH, '/Applications/Google Chrome.app/Conten
 const browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: process.env.CI ? ['--no-sandbox'] : [] });
 let checks = 0;
 const check = (ok, message) => { assert.ok(ok, message); checks++; console.log('ok  ' + message); };
+async function waitForEngine(page, phase, ...errorLogs) {
+  try {
+    await page.waitForFunction(() => document.querySelector('#pv .m') !== null, { timeout: 60000 });
+  } catch (error) {
+    const state = await page.evaluate(() => ({
+      error: document.querySelector('#error')?.textContent,
+      score: document.querySelector('#score')?.textContent,
+      isolated: crossOriginIsolated,
+      workerControlling: !!navigator.serviceWorker.controller,
+    }));
+    throw new Error(`Stockfish did not produce a move (${phase}): ${JSON.stringify({ ...state, errors: errorLogs.flat() })}`, { cause: error });
+  }
+}
 try {
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.setRequestInterception(true);
-  page.on('request', (req) => {
-    if (req.url() === 'https://cdn.paddle.com/paddle/v2/paddle.js') return req.respond({ status: 200, contentType: 'application/javascript',
-      body: "window.Paddle={Environment:{set(){}},Initialize(){window.checkoutLoaded=true;}}" });
-    if (req.url().startsWith(base) || req.url().startsWith('blob:') || req.url().startsWith('data:')) return req.continue();
-    return req.abort();
+  const engineErrors = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error' && /engine worker|stockfish|wasm/i.test(message.text())) engineErrors.push(message.text());
   });
-  await page.goto(base + '/?local=1&sw=1');
-  await page.waitForFunction(() => document.querySelector('#pv').textContent.trim().length > 0, { timeout: 60000 });
+  // Prove cold engine startup independently of service-worker installation and checkout mocking.
+  await page.goto(base + '/?local=1');
+  await waitForEngine(page, 'cold online startup', errors, engineErrors);
   check(true, 'Stockfish WebAssembly and its worker run under the enforced CSP');
   // Run the probe as a normal served script: DevTools evaluation can bypass eval CSP.
   await page.addScriptTag({ url: base + '/policy-probe.js' });
@@ -93,13 +104,20 @@ try {
   await page.evaluate(() => document.querySelector('.mg-row.reviewed[data-id="malformed-review"]').click());
   await page.waitForFunction(() => document.body.innerText.includes('This saved review is not valid.'));
   check(await page.evaluate(() => !document.documentElement.dataset.importAudit), 'legacy malformed stored reviews are rejected before rendering');
-  await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+  await page.goto(base + '/?local=1&sw=1');
   await page.waitForFunction(() => !!navigator.serviceWorker.controller, { timeout: 30000 });
   await page.setOfflineMode(true);
   await page.reload();
-  await page.waitForFunction(() => document.querySelector('#pv').textContent.trim().length > 0, { timeout: 60000 });
+  await waitForEngine(page, 'offline reload', errors, engineErrors);
   check(true, 'the protected app and engine still work offline');
   await page.setOfflineMode(false);
+  await page.setRequestInterception(true);
+  page.on('request', (req) => {
+    if (req.url() === 'https://cdn.paddle.com/paddle/v2/paddle.js') return req.respond({ status: 200, contentType: 'application/javascript',
+      body: "window.Paddle={Environment:{set(){}},Initialize(){window.checkoutLoaded=true;}}" });
+    if (req.url().startsWith(base) || req.url().startsWith('blob:') || req.url().startsWith('data:')) return req.continue();
+    return req.abort();
+  });
   config = { backend: null, paddle: { environment: 'sandbox', client_token: 'test-only-token' } };
   await page.goto(base + '/pay?_ptxn=txn_test');
   await page.waitForFunction(() => window.checkoutLoaded === true);
