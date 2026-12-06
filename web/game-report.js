@@ -12,7 +12,7 @@ export function mountGameReport({local, account, getReview, openPlan, enabled = 
     <p id="game-report-options"><label>Your side <select id="game-report-side"><option value="white">White</option><option value="black">Black</option></select></label></p>
     <p id="game-report-status" role="status">Open a reviewed game first.</p>
     <a id="game-report-open" class="link-btn" target="_blank" rel="noopener" hidden>Open in new tab ↗</a>
-    <details><summary>How this report is made</summary><p>Engine scores and legal move sequences supply the evidence. Server code generates the summaries and practice prompts, not an AI language model. For online reports, this game's analysis is sent to the report service.</p></details>
+    <details><summary>How this report is made</summary><p>Engine scores and legal move sequences supply the evidence.${local ? '' : ' Online reports send this game’s analysis to the report service. An AI model may refine the wording using selected moves and engine evidence.'}</p></details>
     <div id="game-report-result"></div>`;
   const tab = document.createElement('button');
   tab.dataset.sheet = 'report';tab.textContent = 'Game report';
