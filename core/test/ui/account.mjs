@@ -77,6 +77,23 @@ const server = createServer((req, res) => {
       svc.authorizationHeaders.push(req.headers.authorization || null);
       if(url.pathname==='/v1/game-report' && config.reports?.anonymous===true) {
         svc.anonymousHeaders={cookie:req.headers.cookie,authorization:req.headers.authorization};
+        if(svc.progressiveReports && req.headers.accept==='application/x-ndjson') {
+          svc.reportCalls.push(body);
+          const reportId=String(svc.progressiveReports.length);
+          svc.progressiveReports.push({
+            finish(prose) {
+              if(res.destroyed) return;
+              res.end(prose ? JSON.stringify({status:'refined',report_id:reportId,prose,
+                                 note:'The report wording was refined.'})+'\n' : '');
+            },
+          });
+          const html=`<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+            <h1>Draft for ${body.side}</h1><p data-report-prose="focus">Draft advice</p><p data-report-refinement></p>
+            <details><summary>Practice</summary>Practice content</details><p style="height:1800px">End</p>`;
+          res.writeHead(200,{'Content-Type':'application/x-ndjson'});
+          res.write(JSON.stringify({status:'done',report_id:reportId,html,refining:true})+'\n');
+          return;
+        }
         return send(...v1(req.method,url.pathname,body));
       }
       const signed = (req.headers.cookie || '').includes('test-session=opaque');
@@ -391,6 +408,39 @@ try {
   check(await hidden(anonymous,'plan-wrap'), 'no sign-in: account controls stay hidden');
   check(await hidden(anonymous,'game-report-access'), 'no sign-in: no subscription or owner-preview gate');
   check(!svc.anonymousHeaders.cookie && !svc.anonymousHeaders.authorization, 'no sign-in: reports send no credentials');
+  svc.progressiveReports=[];
+  const reportSide='#game-report-side';
+  const startingSide=await anonymous.$eval(reportSide,e=>e.value);
+  const otherSide=startingSide==='white'?'black':'white';
+  const getDraft=async side=>{
+    await anonymous.select(reportSide,side);
+    await anonymous.waitForFunction(side=>document.querySelector('#game-report-frame')?.contentDocument
+      ?.querySelector('h1')?.textContent===`Draft for ${side}`,{},side);
+    return (await anonymous.$('#game-report-frame')).contentFrame();
+  };
+  const draftFrame=await getDraft(otherSide);
+  check(await anonymous.$eval('#game-report-status',e=>e.textContent.includes('Refining summary')),
+    'the draft is visible while the stream remains open for refinement');
+  await anonymous.evaluate(()=>{
+    const doc=document.querySelector('#game-report-frame').contentDocument;
+    window.initialReportDocument=doc;
+    doc.querySelector('details').open=true;
+    doc.scrollingElement.scrollTop=450;
+  });
+  svc.progressiveReports[0].finish({focus:'Refined <strong>advice</strong>'});
+  await draftFrame.waitForFunction(()=>document.querySelector('[data-report-prose]').textContent==='Refined <strong>advice</strong>');
+  check(await anonymous.evaluate(()=>{
+    const doc=document.querySelector('#game-report-frame').contentDocument;
+    return doc===window.initialReportDocument && doc.querySelector('details').open &&
+      doc.scrollingElement.scrollTop===450 && !doc.querySelector('[data-report-prose] strong');
+  }), 'refinement updates plain text in place and preserves scroll and open practice');
+  await getDraft(startingSide);
+  const latestDraft=await getDraft(otherSide);
+  svc.progressiveReports[1].finish({focus:'Stale advice'});
+  svc.progressiveReports[2].finish();
+  await anonymous.waitForFunction(()=>!document.getElementById('game-report-status').textContent.includes('Refining'));
+  check(await latestDraft.$eval('[data-report-prose]',e=>e.textContent==='Draft advice'),
+    'a late update from another side is discarded and missing refinement leaves the draft visible');
   await anonymous.close();
   check(!errors.length, `no page errors ${errors.join('; ')}`);
 } catch (e) {

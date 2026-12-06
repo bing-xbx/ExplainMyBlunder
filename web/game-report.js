@@ -1,4 +1,27 @@
 // Report presentation and access messaging only. Analysis runs on the server.
+const REPORT_STREAM = 'application/x-ndjson';
+
+async function readReportStream(body, receive) {
+  const reader=body.getReader(),decoder=new TextDecoder();
+  let pending='';
+  try {
+    for (;;) {
+      const {done,value}=await reader.read();
+      if(done) break;
+      pending+=decoder.decode(value,{stream:true});
+      if(pending.length>12_000_000) throw Error('Your report could not be opened.');
+      let newline;
+      while((newline=pending.indexOf('\n'))!==-1) {
+        receive(JSON.parse(pending.slice(0,newline)));
+        pending=pending.slice(newline+1);
+      }
+    }
+    if(pending) throw Error('The report response was interrupted.');
+  } finally {
+    await reader.cancel().catch(()=>{});
+  }
+}
+
 export function mountGameReport({local, account, getReview, openPlan, enabled = false, ownerPreview = false, anonymous = false, api = '/v1/game-report'}) {
   const panel = document.createElement('section');
   panel.id = 'game-report';
@@ -23,6 +46,8 @@ export function mountGameReport({local, account, getReview, openPlan, enabled = 
   const side=$('game-report-side'),status=$('game-report-status'),result=$('game-report-result');
   const link=$('game-report-open'),access=$('game-report-access'),plan=$('game-report-plan');
   let game=null,request=null,generation=0,shownKey=null,blob=null,paidDenied=false;
+  const readyMessage='Report ready. Explore a position to see it on the board.';
+  const refiningMessage='Report ready. Refining summary…';
   const active=()=>document.body.dataset.sheet==='report';
   const allowed=()=>local || (enabled && anonymous) || (!paidDenied && enabled && account.enabled() && account.signedIn() && account.paid() && (!ownerPreview || account.info()?.owner===true));
   function clear() {
@@ -63,6 +88,63 @@ export function mountGameReport({local, account, getReview, openPlan, enabled = 
   });
   side.onchange=reset;
   document.addEventListener('click',event=>{if(tab.contains(event.target)) showReport();});
+  function updateBlob(html) {
+    if(blob) URL.revokeObjectURL(blob);
+    blob=URL.createObjectURL(new Blob([html],{type:'text/html'}));
+    link.href=blob;
+  }
+  function display(data, token, id, player, key) {
+    const frame=document.createElement('iframe');
+    frame.id='game-report-frame';frame.title='Whole-game phase report';
+    frame.style.cssText='width:100%;height:70vh;min-height:420px;border:0;display:block;min-width:0';
+    frame.setAttribute('sandbox','allow-same-origin');
+    let loaded=false,pending=null;
+    function apply(update) {
+      if(token!==generation || update.report_id!==data.report_id || update.status!=='refined') return;
+      if(!loaded) {pending=update;return;}
+      const doc=frame.contentDocument;
+      if(!doc?.scrollingElement) return;
+      const fields=[...doc.querySelectorAll('[data-report-prose]')];
+      const note=doc.querySelector('[data-report-refinement]');
+      if(!fields.length || !note || typeof update.note!=='string' || update.note.length>200 ||
+          !update.prose || typeof update.prose!=='object' || Array.isArray(update.prose) ||
+          Object.keys(update.prose).length!==fields.length ||
+          fields.some(field=>{
+            const text=update.prose[field.dataset.reportProse];
+            return typeof text!=='string' || !text.trim() || text.length>650;
+          })) return;
+      const top=doc.scrollingElement.scrollTop;
+      for(const field of fields) field.textContent=update.prose[field.dataset.reportProse];
+      note.textContent=' '+update.note;
+      doc.scrollingElement.scrollTop=top;
+      updateBlob('<!doctype html>\n'+doc.documentElement.outerHTML);
+    }
+    frame.onload=()=>{
+      if(token!==generation) return;
+      frame.contentDocument?.addEventListener('click',event=>{
+        const target=event.target.closest('[data-ply]');
+        if(target && token===generation) {
+          event.preventDefault();document.querySelector('#sheet-tabs [data-sheet="explain"]').click();
+          document.dispatchEvent(new CustomEvent('review-navigate',{detail:{id,side:player,ply:Number(target.dataset.ply)}}));
+        }
+      });
+      loaded=true;
+      if(pending) {apply(pending);pending=null;}
+    };
+    if(local) {
+      const url=new URL(data.view,location.origin);
+      if(url.origin!==location.origin || url.pathname!=='/api/game-report/view') throw Error('Your report could not be opened.');
+      frame.src=url.href;link.href=url.href;
+    } else {
+      if(typeof data.html!=='string' || data.html.length>2_000_000) throw Error('Your report could not be opened.');
+      // srcdoc remains sandboxed; the standalone document carries its own restrictive policy.
+      frame.srcdoc=data.html;
+      updateBlob(data.html);
+    }
+    result.replaceChildren(frame);shownKey=key;link.hidden=false;
+    status.textContent=data.cached?'Saved report reopened.':data.refining?refiningMessage:readyMessage;
+    return apply;
+  }
   async function showReport() {
     if(!active() || !showAccess()) return;
     if(!game?.id) {status.textContent='Open a reviewed game first.';return;}
@@ -82,37 +164,30 @@ export function mountGameReport({local, account, getReview, openPlan, enabled = 
         if(!review || review.id!==id) throw Error('Open a reviewed game first.');
         if(anonymous) {
           const response=await fetch(api,{method:'POST',credentials:'omit',signal:request.signal,
-            headers:{'Content-Type':'application/json','X-Api-Level':'1'},body:JSON.stringify({review,side:player})});
-          data=await response.json();
+            headers:{'Content-Type':'application/json','X-Api-Level':'1',
+              ...(typeof ReadableStream!=='undefined' ? {'Accept':REPORT_STREAM} : {})},
+            body:JSON.stringify({review,side:player})});
           if(!response.ok) throw Error('Your game report is currently unavailable. Please try again later.');
+          if(response.headers.get('Content-Type')?.split(';')[0]===REPORT_STREAM) {
+            let apply;
+            await readReportStream(response.body,event=>{
+              if(token!==generation) return;
+              if(apply) apply(event);
+              else if(event.status==='done' && typeof event.report_id==='string') apply=display(event,token,id,player,key);
+            });
+            if(token!==generation) return;
+            if(!apply) throw Error('Your report could not be opened.');
+            if(status.textContent===refiningMessage) status.textContent=readyMessage;
+            return;
+          }
+          data=await response.json();
         } else data=await account.api('POST','/v1/game-report',{review,side:player},{signal:request.signal});
       }
       if(token!==generation) return;
-      const frame=document.createElement('iframe');
-      frame.id='game-report-frame';frame.title='Whole-game phase report';
-      frame.style.cssText='width:100%;height:70vh;min-height:420px;border:0;display:block;min-width:0';
-      frame.setAttribute('sandbox','allow-same-origin');
-      frame.onload=()=>frame.contentDocument?.addEventListener('click',event=>{
-        const target=event.target.closest('[data-ply]');
-        if(target && token===generation) {
-          event.preventDefault();document.querySelector('#sheet-tabs [data-sheet="explain"]').click();
-          document.dispatchEvent(new CustomEvent('review-navigate',{detail:{id,side:player,ply:Number(target.dataset.ply)}}));
-        }
-      });
-      if(local) {
-        const url=new URL(data.view,location.origin);
-        if(url.origin!==location.origin || url.pathname!=='/api/game-report/view') throw Error('Your report could not be opened.');
-        frame.src=url.href;link.href=url.href;
-      } else {
-        if(typeof data.html!=='string' || data.html.length>2_000_000) throw Error('Your report could not be opened.');
-        // srcdoc remains sandboxed; the standalone document carries its own restrictive policy.
-        frame.srcdoc=data.html;
-        blob=URL.createObjectURL(new Blob([data.html],{type:'text/html'}));link.href=blob;
-      }
-      result.replaceChildren(frame);shownKey=key;link.hidden=false;
-      status.textContent=data.cached?'Saved report reopened.':'Report ready. Explore a position to see it on the board.';
+      display(data,token,id,player,key);
     } catch(error) {
       if(token!==generation || error.name==='AbortError') return;
+      if(shownKey===key) {status.textContent=readyMessage;return;}
       if(!anonymous && ['paid_required','no_subscription','preview_required'].includes(error.code)) {paidDenied=true;showAccess();return;}
       status.textContent=local?error.message:'Your game report is currently unavailable. Please try again later.';
     } finally {if(token===generation) request=null;}
