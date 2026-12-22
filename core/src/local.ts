@@ -78,9 +78,11 @@ let reviewEval: EngineEvaluator | null = null, whatifEval: EngineEvaluator | nul
 const reviewEvaluator = () => (reviewEval ??= new EngineEvaluator(workEngine(), REVIEW_NODES, evalStore));
 // What if jumps the review queue, so a dragged move is explained even mid-review.
 const whatifEvaluator = () => (whatifEval ??= new EngineEvaluator(workEngine(), WHATIF_NODES, evalStore, true));
-// The coach's engine tools (coach-tools.ts) jump the review queue too, at the review's node count.
+// Prefer the review worker when already running. Otherwise share the board's
+// single-thread engine so a first question doesn't start another WASM module
+// and its helper threads. Keep the coach's own fixed-node, urgent evaluator.
 let coachEval: EngineEvaluator | null = null;
-export const coachEvaluator = () => (coachEval ??= new EngineEvaluator(workEngine(), REVIEW_NODES, evalStore, true));
+export const coachEvaluator = () => (coachEval ??= new EngineEvaluator(work ?? liveEngine(), REVIEW_NODES, evalStore, true));
 
 // ---------- settings ----------
 

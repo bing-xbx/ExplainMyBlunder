@@ -1,6 +1,6 @@
 // The phone-only pieces: the UCI engine wrapper and the whole-game review.
-import { describe, expect, it } from 'vitest';
-import { RecordedEvaluator, UciEngine, gameId, lichessScores, parseInfo, playedAt, reviewGame, splitPgns } from '../src';
+import { describe, expect, it, vi } from 'vitest';
+import { EngineEvaluator, runCoachTool, RecordedEvaluator, UciEngine, gameId, lichessScores, parseInfo, playedAt, reviewGame, splitPgns } from '../src';
 import { isSafeReview, REVIEW_ID } from '../src/review-input';
 
 describe('parseInfo', () => {
@@ -14,6 +14,26 @@ describe('parseInfo', () => {
     expect(parseInfo('info string NNUE evaluation enabled', true)).toBeNull();
     expect(parseInfo('info depth 1 currmove e2e4 currmovenumber 1', true)).toBeNull();
   });
+});
+
+it('shares one worker between a first coach question and the board', async () => {
+  const scripts: string[] = [];
+  vi.stubGlobal('navigator', { hardwareConcurrency: 8 });
+  vi.stubGlobal('crossOriginIsolated', true);
+  vi.stubGlobal('Worker', class {
+    constructor(script: string) { scripts.push(script); }
+    postMessage() {}
+  });
+  try {
+    const { coachEvaluator, localApi } = await import('../src/local');
+    expect(coachEvaluator().nodes).toBe(250_000);
+    // A drawn position acquires the board engine without starting a search.
+    await localApi('/api/analyse', { fen: '8/8/8/8/8/8/8/K6k w - - 0 1' });
+    expect(scripts).toEqual(['/vendor/stockfish/stockfish-19-lite-single.js']);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  }
 });
 
 describe('UciEngine', () => {
@@ -34,6 +54,57 @@ describe('UciEngine', () => {
     f.say('info depth 2 multipv 2 score cp 5 pv h1h2');
     f.say('bestmove h1g2');
     expect((await p).map((l) => [l.move, l.cp])).toEqual([['h1g2', -20], ['h1h2', -5]]);
+  });
+  it('runs a coach search after active work, ahead of queued review, then reuses all three lines', async () => {
+    const f = fakeEngine();
+    const engine = new UciEngine(f.port);
+    const coach = new EngineEvaluator(engine, 250_000, undefined, true);
+    const start = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+    const fen = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1';
+    const ask = () => runCoachTool('engine_analyse', { fen, lines: 3 }, 'white', coach);
+    const active = engine.search(start, { nodes: 100 });
+    const queued = engine.search(start, { nodes: 200 });
+    const first = ask();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(f.sent.at(-1)).toBe('go nodes 100');
+    expect(f.sent).not.toContain('stop');
+    f.say('bestmove e2e4');
+    await active;
+    await Promise.resolve();
+    expect(f.sent.slice(-3)).toEqual(['setoption name MultiPV value 3', 'position fen ' + fen, 'go nodes 250000']);
+    ['e7e5', 'c7c5', 'e7e6'].forEach((move, i) => f.say('info multipv ' + (i + 1) + ' score cp -20 pv ' + move));
+    f.say('bestmove e7e5');
+    const evidence = await first;
+    expect(evidence).toEqual({ side_to_move: 'black', candidates: ['e5', 'c5', 'e6'].map(move =>
+      ({ move, line: move, eval_for_player: '+0.20' })) });
+    expect(f.sent.at(-1)).toBe('go nodes 200');
+    f.say('bestmove d2d4');
+    await queued;
+    expect(await ask()).toEqual(evidence);
+    expect(f.sent.filter(c => c.startsWith('go '))).toEqual(['go nodes 100', 'go nodes 250000', 'go nodes 200']);
+  });
+  it('keeps the full coach search when board navigation cancels a shared live evaluation', async () => {
+    const f = fakeEngine();
+    const engine = new UciEngine(f.port);
+    const fen = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1';
+    const board = new AbortController();
+    const live = engine.search(fen, { movetime: 700 }, 1, { signal: board.signal });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const coach = engine.search(fen, { nodes: 250_000 }, 3, { urgent: true });
+    board.abort();
+    expect(f.sent.at(-1)).toBe('stop');
+    f.say('info depth 2 multipv 1 score cp -50 pv d7d5');
+    f.say('bestmove d7d5');
+    await expect(live).rejects.toThrow('aborted');
+    expect(f.sent.slice(-3)).toEqual(['setoption name MultiPV value 3', 'position fen ' + fen, 'go nodes 250000']);
+    const next = engine.search(fen, { movetime: 700 });
+    expect(f.sent.at(-1)).toBe('go nodes 250000');
+    ['e7e5', 'c7c5', 'e7e6'].forEach((move, i) => f.say('info multipv ' + (i + 1) + ' score cp -20 pv ' + move));
+    f.say('bestmove e7e5');
+    expect((await coach).map(l => l.move)).toEqual(['e7e5', 'c7c5', 'e7e6']);
+    expect(f.sent.slice(-3)).toEqual(['setoption name MultiPV value 1', 'position fen ' + fen, 'go movetime 700']);
+    f.say('bestmove e7e5');
+    await next;
   });
   it('rejects an aborted search', async () => {
     const f = fakeEngine();
