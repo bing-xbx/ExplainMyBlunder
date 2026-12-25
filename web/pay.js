@@ -3,7 +3,7 @@
 // subscription at Paddle; the service unlocks the coach when Paddle's signed webhook arrives, never
 // because of anything this page says.
 
-const PADDLE_JS = 'https://cdn.paddle.com/paddle/v2/paddle.js';
+import { checkout } from '/deployment.js';
 const status = (t) => { document.getElementById('pay-status').textContent = t; };
 
 function load(src) {
@@ -19,11 +19,9 @@ function load(src) {
 async function start() {
   const txn = new URLSearchParams(location.search).get('_ptxn');
   if (!txn) { status('Nothing to pay here: start from Subscribe in the app.'); return; }
-  let cfg = {};
-  try { cfg = await (await fetch('/config.json')).json(); } catch (e) { /* defaults */ }
-  const paddle = cfg.paddle || {};
+  const paddle = checkout || {};
   if (!paddle.client_token) { status('Payments are not set up yet.'); return; }
-  await load(PADDLE_JS);
+  await load(paddle.script);
   if (paddle.environment === 'sandbox') window.Paddle.Environment.set('sandbox');
   window.Paddle.Initialize({
     token: paddle.client_token,

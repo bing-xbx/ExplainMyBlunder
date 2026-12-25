@@ -1,16 +1,17 @@
 <!doctype html>
 <html lang="en">
 <head>
+  <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'">
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>ExplainMyBlunder — understand your chess mistakes</title>
   <meta name="description" content="See why a chess move was a mistake. Compare two continuations on the board with free, device-local Stockfish analysis.">
-  <link rel="canonical" href="https://explainmyblunder.pages.dev/">
+  <link rel="canonical" href="/">
   <meta property="og:type" content="website">
   <meta property="og:title" content="ExplainMyBlunder — see why your move was a mistake">
   <meta property="og:description" content="Compare your move with a better continuation. Free chess explanations that run on your device.">
-  <meta property="og:url" content="https://explainmyblunder.pages.dev/">
-  <meta property="og:image" content="https://explainmyblunder.pages.dev/examples/the-queen-is-not-free/preview.png">
+  <meta property="og:url" content="/">
+  <meta property="og:image" content="/examples/the-queen-is-not-free/preview.png">
   <meta property="og:image:alt" content="The ExplainMyBlunder app showing an annotated review">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/favicon.ico?v=gold-v1" sizes="16x16 32x32"><link rel="icon" type="image/svg+xml" href="/favicon-gold-v1.svg" sizes="any">
@@ -33,9 +34,9 @@
       <h1><a class="brand-home" href="/" aria-label="ExplainMyBlunder home"><img src="/brand.svg" width="30" height="30" alt="" aria-hidden="true">ExplainMyBlunder</a></h1>
       <div id="header-actions">
         <div id="mygames-wrap">
-          <button id="sync" class="secondary" aria-expanded="false" title="All your games: your recent Lichess and chess.com games to review or open, and your other reviews">My games ▾</button>
+          <button id="sync" class="secondary" aria-expanded="false" title="Your saved reviews">My games ▾</button>
           <div id="mygames" hidden>
-            <div class="mg-head"><b>Your games</b> <button id="mygames-refresh" class="link-btn" title="Fetch your newest games again">Refresh</button></div>
+            <div class="mg-head"><b>Your games</b> <button id="mygames-refresh" hidden class="link-btn" title="Fetch your newest games again">Refresh</button></div>
             <div id="mygames-list"></div>
             <div class="mg-foot">
               <button id="mygames-newest" class="link-btn">Select the 5 newest not yet reviewed</button>
@@ -47,9 +48,9 @@
         <div id="settings-wrap">
           <button id="settings-btn" class="secondary" aria-expanded="false" title="Settings">⚙ Settings</button>
           <div id="settings" hidden>
-            <section class="set-sec">
+            <section id="game-accounts" class="set-sec" hidden>
               <h3>Your game accounts</h3>
-              <button id="edit-accounts" class="link-btn">Edit Lichess / chess.com usernames</button>
+              <button id="edit-accounts" disabled class="link-btn">Edit Lichess / chess.com usernames</button>
             </section>
             <section class="set-sec">
               <h3>Reviews</h3>
@@ -93,31 +94,33 @@
       </div>
     </div>
     <p class="example-entry"><a href="/examples/">Try an example game →</a><span class="muted">See how it works. No account or upload needed.</span></p>
-    <details id="account-setup" open>
+    <p id="lookup-note" class="muted" role="status"><span id="lookup-message">Checking online services. Try an example or paste a PGN.</span>
+      <button id="reload-config" class="link-btn reload-services">Reload</button></p>
+    <details id="account-setup" open hidden>
       <summary><span id="accounts-title">Review your games</span><span class="accounts-summary muted">Lichess or chess.com · no password needed</span></summary>
       <div class="account-content">
         <p class="account-intro"><strong>Enter one username, or both.</strong> <span class="muted">Choose a recent game and we’ll show where it went wrong.</span></p>
         <form id="account-form">
           <div class="account-fields">
               <label class="acc-row"><span class="site-tag lichess">Lichess</span>
-                <input id="user" placeholder="Lichess username" spellcheck="false" autocomplete="off"></label>
+                <input id="user" disabled placeholder="Lichess username" spellcheck="false" autocomplete="off"></label>
               <label class="acc-row"><span class="site-tag chesscom">chess.com</span>
-                <input id="user-cc" placeholder="chess.com username" spellcheck="false" autocomplete="off"></label>
+                <input id="user-cc" disabled placeholder="chess.com username" spellcheck="false" autocomplete="off"></label>
             <button id="find-games" type="submit" disabled>Find my games</button>
           </div>
           <p id="account-status" class="muted" role="status" aria-live="polite"></p>
         </form>
         <div id="auto-review-option" hidden>
               <label class="acc-row" id="autosync-label" title="When the app opens: review your newest game on each site, unless it is already reviewed">
-                <input type="checkbox" id="autosync"> Automatically review my newest game when the app opens</label>
+                <input type="checkbox" id="autosync" disabled> Automatically review my newest game when the app opens</label>
           <p class="muted auto-help">Optional. Turning this on also reviews your newest game now.</p>
         </div>
       </div>
     </details>
-    <details id="paste-game">
-      <summary><span>Or, you can also paste a game</span><span class="muted">link, PGN or FEN</span></summary>
+    <details id="paste-game" open>
+      <summary><span>Paste a PGN or FEN</span><span class="muted" hidden>link, PGN or FEN</span></summary>
     <div id="loader">
-      <textarea id="input" spellcheck="false" placeholder="Paste a game link (Lichess or chess.com) or a PGN, and press Review to find and explain the blunders. A position (FEN) opens to explore."></textarea>
+      <textarea id="input" spellcheck="false" placeholder="Paste a PGN to review a game, or a FEN to explore a position."></textarea>
       <div class="loader-buttons">
         <button id="review" title="A game: find and explain its blunders. A position: show it on the board">Review</button>
         <button id="load" class="link-btn" title="Show the pasted game on the board without reviewing it">or just show it</button>
@@ -179,8 +182,10 @@
         <button data-sheet="settings" class="phone-tool">Settings</button>
       </nav>
       <section id="chat" class="sheet-chat tool-panel" data-tool-panel="chat" aria-labelledby="chat-title">
-        <h2 id="chat-title" class="coach-title">Ask the AI coach <span id="coach-plus-badge" class="plus-badge" hidden>Plus</span> <span id="chat-count" class="muted"></span></h2>
-        <div id="chat-body">
+        <p id="coach-state" role="status"><span id="coach-message">Checking online services.</span>
+          <button class="link-btn reload-services">Reload</button></p>
+        <h2 id="chat-title" hidden class="coach-title">Ask the AI coach <span id="coach-plus-badge" class="plus-badge" hidden>Plus</span> <span id="chat-count" class="muted"></span></h2>
+        <div id="chat-body" hidden>
         <label id="coach-selector" hidden>Coach <select id="coach-select" aria-label="Coach backend"></select></label>
         <div id="chat-plus" class="plus-card" hidden>
           <p>Ask anything about the position on your board, in plain words: why a move loses, what to play instead, each side's plan. The coach checks every move it mentions with the engine. It is part of the paid plan; everything else in this app stays free.</p>

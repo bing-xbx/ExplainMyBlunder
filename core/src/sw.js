@@ -45,6 +45,11 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== location.origin) return;
+  // Configuration and API requests must never be answered from a release cache.
+  if (url.pathname === '/config.json') {
+    e.respondWith(fetch(req, {cache:'no-store',redirect:'error'}));
+    return;
+  }
   // Only board navigations use the offline page. Checkout and API URLs must reach
   // the network rather than receiving cached HTML (and never enter this cache).
   if (req.mode === 'navigate' && !['/', '/index.html'].includes(url.pathname)) return;

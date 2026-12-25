@@ -111,10 +111,20 @@ try {
   await waitForEngine(page, 'offline reload', errors, engineErrors);
   check(true, 'the protected app and engine still work offline');
   await page.setOfflineMode(false);
+  // A legacy client token must not activate real payments on this build.
+  await page.goto(base + '/pay?_ptxn=txn_test');
+  await page.waitForFunction(() => document.getElementById('pay-status').innerText.includes('not set up'));
+  check(await page.evaluate(() => !window.Paddle && !document.querySelector('script[src^="https:"]')),
+        'anonymous checkout ignores payment configuration');
+  // Exercise the original checkout UI with a test-only same-origin module.
+  await page.setBypassServiceWorker(true);
+  await page.setCacheEnabled(false);
   await page.setRequestInterception(true);
   page.on('request', (req) => {
-    if (req.url() === 'https://cdn.paddle.com/paddle/v2/paddle.js') return req.respond({ status: 200, contentType: 'application/javascript',
-      body: "window.Paddle={Environment:{set(){}},Initialize(){window.checkoutLoaded=true;}}" });
+    if (req.url() === base + '/deployment.js') return req.respond({ status: 200, contentType: 'application/javascript',
+      body: "export const checkout={environment:'sandbox',client_token:'test-only-token',script:'/mock-checkout.js'};" });
+    if (req.url() === base + '/mock-checkout.js') return req.respond({ status: 200, contentType: 'application/javascript',
+      body: "window.Paddle={Environment:{set(mode){window.sandbox=mode==='sandbox'}},Initialize(options){window.checkoutLoaded=window.sandbox && options.token==='test-only-token';}}" });
     if (req.url().startsWith(base) || req.url().startsWith('blob:') || req.url().startsWith('data:')) return req.continue();
     return req.abort();
   });

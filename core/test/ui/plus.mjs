@@ -18,6 +18,14 @@ const server = createServer((req, res) => {
   const path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^([/\\])+/, '');
   const file = join(WEB, path || 'index.html');
   if (!file.startsWith(WEB) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404).end(); return; }
+  if (path === 'deployment.js') {
+    res.writeHead(200, { 'Content-Type':'application/javascript', 'Cache-Control':'no-store' }).end(`
+      export const checkout = null;
+      export async function configure(appConfig) {
+        Object.assign(appConfig, await (await fetch('/config.json')).json());
+      }`);
+    return;
+  }
   const body = path === 'config.json' && config ? JSON.stringify(config) : readFileSync(file);
   res.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream' }).end(body);
 });

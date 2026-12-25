@@ -2,6 +2,7 @@
 // Analysis is provided by the browser core or a compatible local API.
 // Variations show the continuation after the played move and the suggested alternative.
 import { Chessground } from '/vendor/chessground/chessground.min.js';
+import { configure } from '/deployment.js';
 import * as account from '/account.js';
 import { paidAnalyticsEnabled, trackPaidInteraction } from '/paid-analytics.js';
 import { createCoachClient } from '/coach-client.js';
@@ -63,7 +64,9 @@ const DEFAULT_BRUSHES = {
 };
 
 const $ = (id) => document.getElementById(id);
-$('paid-analytics-notice').hidden = !paidAnalyticsEnabled();
+let lookupEnabled = false, servicesReady = false;
+let lookupNote = $('lookup-message').textContent;
+for (const button of document.querySelectorAll('.reload-services')) button.onclick = () => location.reload();
 const escapeHtml = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // Card text, escaped, with the core's **feature terms** in bold.
 const rich = (s) => escapeHtml(s).replace(/\*\*(.+?)\*\*/g, '<b class="feat">$1</b>');
@@ -116,7 +119,47 @@ async function chooseBackend() {
   }
   const native = localAvailable && params.get('local') !== '1';
   if (!native) backend.local = await import('/core.js');
-  try { Object.assign(appConfig, await (await fetch('/config.json')).json()); } catch (e) { /* defaults */ }
+  // The hosted board, PGN and examples must not wait on online configuration.
+  const services = connectServices(onPc, native, localAvailable, params);
+  if (onPc) await services;
+}
+
+async function connectServices(onPc, native, localAvailable, params) {
+  const tier = await configure(appConfig);
+  if (!onPc) await appReady;
+  // Only dismiss the pending lookup guidance. Preserve other errors and the draft.
+  if ($('error').textContent === lookupNote) showError('');
+  lookupEnabled = onPc || tier === 'production';
+  servicesReady = lookupEnabled || tier === 'test';
+  $('paid-analytics-notice').hidden = !paidAnalyticsEnabled();
+  $('account-setup').hidden = $('game-accounts').hidden = $('mygames-refresh').hidden = !lookupEnabled;
+  for (const id of ['user','user-cc','autosync','edit-accounts','find-games']) $(id).disabled = !lookupEnabled;
+  $('lookup-note').hidden = lookupEnabled;
+  $('reload-config').hidden = servicesReady;
+  if (lookupEnabled) {
+    $('sync').title = 'Your recent games and saved reviews';
+    $('paste-game').querySelector('summary span').textContent = 'Or, you can also paste a game';
+    $('paste-game').querySelector('summary .muted').hidden = false;
+    $('input').placeholder = 'Paste a game link (Lichess or chess.com) or a PGN, and press Review to find and explain the blunders. A position (FEN) opens to explore.';
+    if (!$('input').value && !$('paste-game').contains(document.activeElement)) $('paste-game').open = false;
+  } else {
+    lookupNote = servicesReady ? 'Online game lookup is unavailable on staging. Try an example or paste a PGN.'
+      : 'Online services are unavailable. Try an example or paste a PGN.';
+    $('lookup-message').textContent = lookupNote;
+    $('coach-message').textContent = 'The online coach is unavailable.';
+  }
+  $('coach-state').hidden = servicesReady;
+  $('chat-body').hidden = $('chat-title').hidden = !servicesReady;
+  for (const button of document.querySelectorAll('.ai-btn')) button.hidden = !servicesReady;
+  if (!onPc) {
+    renderMyGames();
+    if (servicesReady) showVersion();
+    if (lookupEnabled) {
+      if ($('autosync').checked && ($('user').value.trim() || $('user-cc').value.trim()) && navigator.onLine) startSync();
+      const gamesVisible = phone.matches ? document.body.dataset.sheet === 'games' : !$('mygames').hidden;
+      if (!state.review || gamesVisible) refreshLichessGames();
+    }
+  }
   if (configuredCoach()) {
     try { coachClient = createCoachClient(appConfig.coach, { origin: location.origin, localAvailable }); }
     catch { coachClient = null; }
@@ -124,8 +167,8 @@ async function chooseBackend() {
   renderCoachSelector();
   showSupport();
   const reportsEnabled = appConfig.reports?.enabled === true;
-  reportUI = mountGameReport({local:native, account, enabled:reportsEnabled,
-    anonymous:appConfig.reports?.anonymous===true, api:appConfig.reports?.api,
+  if (servicesReady) reportUI = mountGameReport({local:native, account, enabled:reportsEnabled,
+    anonymous:appConfig.reports?.anonymous===true, api:appConfig.reports?.api, verifyReply:appConfig.reports?.verifyReply,
     ownerPreview:appConfig.reports?.owner_preview===true,
     getReview:()=>state.review, openPlan:()=>account.signedIn()?togglePlan():$('chat-plus-signin').click()});
   await account.init(configuredCoach() && !reportsEnabled ? null : appConfig.backend, renderPlan).catch(() => {});
@@ -349,6 +392,7 @@ async function pastedGame(text) {
     if (core.looksLikeUrl(text)) throw new Error('That link is not a Lichess or chess.com game.');
     return text;
   }
+  if (!lookupEnabled) throw Error(lookupNote);
   setProgress(`Fetching the game from ${link.site === 'lichess' ? 'Lichess' : 'chess.com'}…`);
   try {
     return await core.pgnFromLink(link, [$('user-cc').value.trim()]);
@@ -459,6 +503,8 @@ let autoOpened = null; // the review opened automatically at start, if the user 
 async function saveSettings(changes) {
   try {
     const cfg = await api('/api/settings/save', changes);
+    const changed = useRecentAccounts(cfg);
+    if (changed && !('lichess_user' in changes) && gamesVisible()) refreshLichessGames();
     showError('');
     return cfg;
   } catch (e) { showError(e.message); return null; }
@@ -507,8 +553,9 @@ function watchSync(job) {
 }
 
 async function startSync() {
+  if (!lookupEnabled) return;
   try {
-    const { job } = await api('/api/sync/start');
+    const { job } = await api('/api/sync/start', { automatic: true, version: recent.version });
     watchSync(job);
   } catch (e) { showError(e.message); }
 }
@@ -543,14 +590,15 @@ async function init() {
   placeLoader();
   await chooseBackend();
   let cfg = { lichess_user: null, auto_sync: false };
-  try { cfg = await api('/api/settings'); } catch (e) { /* older server: no settings */ }
+  try { cfg = await api('/api/settings', lookupEnabled ? {} : { skipSync:true }); } catch (e) { /* older server: no settings */ }
+  useRecentAccounts(cfg);
   $('user').value = cfg.lichess_user || localStorage.getItem('user') || '';
   $('user-cc').value = cfg.chesscom_user || localStorage.getItem('userCc') || '';
   const hasAccounts = !!($('user').value.trim() || $('user-cc').value.trim());
   $('account-setup').open = !hasAccounts;
   $('accounts-title').textContent = hasAccounts ? 'Your game accounts' : 'Review your games';
   $('auto-review-option').hidden = !hasAccounts;
-  $('find-games').disabled = false;
+  $('find-games').disabled = !lookupEnabled;
   $('autosync').checked = !!cfg.auto_sync;
   state.inaccuracies = !!cfg.explain_inaccuracies;
   $('inaccuracies').checked = state.inaccuracies;
@@ -589,6 +637,7 @@ async function init() {
 async function startReview() {
   showError('');
   let text = $('input').value.trim();
+  if (!text && !lookupEnabled) { showError(lookupNote); return; }
   if (!text) { showError('Paste a game link or a PGN to review, or a position (FEN) to explore.'); return; }
   try {
     text = await pastedGame(text);
@@ -625,20 +674,72 @@ function watchReview(job) {
 // ---------- one games list: your recent online games, then your other reviews ----------
 
 // Your recent Lichess and chess.com games (phone), fetched when you have a username.
-const recent = { games: [], errors: [], loaded: false, offline: false };
+let submission = 0;
+const gamesVisible = () => phone.matches ? document.body.dataset.sheet === 'games' : !$('mygames').hidden;
+const emptyList = (accounts, version) => ({ accounts, version, games: [], errors: [], loaded: false, offline: false });
+let recent = emptyList([null, null], 0);
+
+function savedNames() {
+  return recent.accounts.map((name, i) => name && (i ? 'chess.com ' : 'Lichess ') + name).filter(Boolean).join(' and ');
+}
+
+function useRecentAccounts(cfg) {
+  const accounts = [cfg.lichess_user || null, cfg.chesscom_user || null];
+  const version = cfg.accountVersion ?? 0;
+  $('autosync').checked = !!cfg.auto_sync;
+  if (version === recent.version && accounts.every((name, i) => name === recent.accounts[i])) return false;
+  const inputs = [$('user'), $('user-cc')];
+  // Keep the whole draft together when either field has been edited.
+  const clean = inputs.every((e, i) => e.value === (recent.accounts[i] || ''));
+  if (clean) inputs.forEach((e, i) => { e.value = accounts[i] || ''; });
+  recent = emptyList(accounts, version);
+  picked.clear();
+  $('account-status').textContent = lookupEnabled && savedNames() ? 'Saved accounts: ' + savedNames() : '';
+  renderMyGames();
+  return true;
+}
+
+async function readAccounts() {
+  try { return useRecentAccounts(await api('/api/recent/settings')); }
+  catch {
+    recent = emptyList([null, null], -1);
+    picked.clear();
+    $('account-status').textContent = 'Could not read saved accounts. Reload to try again.';
+    renderMyGames();
+    return false;
+  }
+}
+
+async function checkAccounts() {
+  if (lookupEnabled && backend.local && await readAccounts() && gamesVisible()) refreshLichessGames();
+}
+window.addEventListener('focus', checkAccounts);
+window.addEventListener('pageshow', checkAccounts);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkAccounts(); });
 
 async function refreshLichessGames(force = true) {
-  if (!backend.local || !($('user').value.trim() || $('user-cc').value.trim())) {
-    Object.assign(recent, { games: [], errors: [], loaded: false });
+  if (!lookupEnabled || !backend.local) return;
+  await readAccounts();
+  if (!recent.accounts.some(Boolean) || (!force && !recent.loaded)) return;
+  if (recent.pending) return recent.pending;
+  const owner = recent;
+  owner.pending = (async () => {
+    let result;
+    try { result = await api('/api/recent/games', { max: 20, accounts: owner.accounts, version: owner.version }); }
+    catch { /* Verify ownership before displaying an error. */ }
+    if (owner !== recent) return;
+    const changed = await readAccounts();
+    if (owner !== recent) {
+      if (changed && gamesVisible()) refreshLichessGames();
+      return;
+    }
+    owner.pending = null;
+    if (result) Object.assign(owner, result, { loaded: true, offline: false });
+    else owner.offline = true;
     renderGamesSelect();
-    return;
-  }
-  if (!force && !recent.loaded) return;
-  try {
-    const { games, errors } = await api('/api/recent/games', { max: 20 });
-    Object.assign(recent, { games, errors, loaded: true, offline: false });
-  } catch (e) { recent.offline = true; }
+  })();
   renderGamesSelect();
+  return owner.pending;
 }
 
 function renderGamesSelect() {
@@ -958,6 +1059,7 @@ function commentFor(node) {
   if (node.kind !== 'user' && !m.isBest) {
     const ai = document.createElement('button');
     ai.className = 'small ai-btn';
+    ai.hidden = !servicesReady;
     ai.textContent = '✦ Explain this with AI';
     ai.title = 'Ask the coach about this move (one coach question)';
     ai.onclick = (e) => { e.stopPropagation(); trackPaidInteraction('explain_ai_click'); explainWithAi(node); };
@@ -1189,6 +1291,7 @@ function renderExplain() {
 function setSheet(name) {
   const tool = [...document.querySelectorAll('[data-tool-panel]')].find(p => p.dataset.toolPanel === name);
   document.body.dataset.sheet = name;
+  if (name === 'games' && lookupEnabled && !recent.loaded && !recent.offline) refreshLichessGames();
   document.body.dataset.toolOpen = String(Boolean(tool));
   document.querySelectorAll('[data-tool-panel]').forEach(p => p.classList.toggle('tool-active',p.dataset.toolPanel === name));
   document.querySelectorAll('#sheet-tabs button').forEach((b) => {
@@ -1482,6 +1585,7 @@ async function showVersion() {
 }
 
 function showPlusCard() {
+  if (!servicesReady) return;
   if (configuredCoach()) {
     $('coach-plus-badge').hidden = true;
     $('chat-plus').hidden = false;
@@ -1621,6 +1725,7 @@ async function askCoach(history, context) {
 }
 
 async function sendChat(text, source = 'chat') {
+  if (!servicesReady) return;
   const conversation = chat.history;
   await appReady;
   if (conversation !== chat.history) return;
@@ -1846,6 +1951,8 @@ $('load').onclick = async () => {
 $('review').onclick = async () => { await appReady; return startReview(); };
 $('account-form').onsubmit = async (e) => {
   e.preventDefault();
+  if (!lookupEnabled) return;
+  const ticket = ++submission;
   const lichess = $('user').value.trim(), chesscom = $('user-cc').value.trim();
   if (!lichess && !chesscom) {
     $('account-status').textContent = 'Enter a Lichess or chess.com username to find your games.';
@@ -1854,24 +1961,31 @@ $('account-form').onsubmit = async (e) => {
   }
   $('find-games').disabled = true;
   $('account-status').textContent = 'Finding your recent games…';
-  try {
-    const cfg = await saveSettings({ lichess_user: lichess, chesscom_user: chesscom });
-    if (!cfg) { $('account-status').textContent = $('error').textContent; return; }
+  const cfg = await saveSettings({ lichess_user: lichess, chesscom_user: chesscom });
+  $('find-games').disabled = false;
+  if (ticket !== submission) return;
+  if (!cfg) {
+    $('account-status').textContent = $('error').textContent;
+  } else {
+    const owner = recent;
+    $('account-status').textContent = 'Finding your recent games for ' + savedNames() + '…';
     localStorage.setItem('user', lichess);
     localStorage.setItem('userCc', chesscom);
     $('accounts-title').textContent = 'Your game accounts';
     $('auto-review-option').hidden = false;
     recent.loaded = false;
     await refreshLichessGames(true);
-    $('account-status').textContent = recent.offline ? 'Could not fetch games. Check your connection and try again.'
+    if (ticket !== submission || owner !== recent) return;
+    $('account-status').textContent = savedNames() + ' — ' + (recent.offline ? 'Could not fetch games. Check your connection and try again.'
       : recent.errors.length ? recent.errors.join(' ')
       : recent.games.length ? 'Choose a game below, then press Review. Your usernames are saved on this device.'
-      : 'No recent games found. Check your usernames or paste a game instead.';
+      : 'No recent games found. Check your usernames or paste a game instead.');
     toggleMyGames(true);
     if (phone.matches) setSheet('games');
-  } finally { $('find-games').disabled = false; }
+  }
 };
 $('edit-accounts').onclick = () => {
+  if (!lookupEnabled) return;
   if (phone.matches) setSheet('explain');
   else toggleSettings(false);
   $('account-setup').open = true;
@@ -1909,8 +2023,9 @@ document.addEventListener('pointerdown', (e) => {
   if (!phone.matches && !$('settings').hidden && !$('settings-wrap').contains(e.target)) toggleSettings(false);
 });
 $('autosync').onchange = async (e) => {
+  if (!lookupEnabled) return;
   e.target.blur();
-  const cfg = await saveSettings({ lichess_user: $('user').value.trim(), chesscom_user: $('user-cc').value.trim(), auto_sync: e.target.checked });
+  const cfg = await saveSettings({ auto_sync: e.target.checked });
   if (!cfg) { e.target.checked = !e.target.checked; return; }
   if (cfg.auto_sync) startSync(); // turning it on reviews your newest game now
 };
@@ -1924,7 +2039,7 @@ function renderMyGames() {
   if (!box) return;
   const reviews = state.reviews || [];
   const reviewed = new Map(reviews.map((r) => [r.id, r]));
-  const hasName = $('user').value.trim() || $('user-cc').value.trim();
+  const hasName = recent.accounts.some(Boolean);
   const section = (text) => box.insertAdjacentHTML('beforeend', `<div class="mg-section">${text}</div>`);
   const note = (text) => box.insertAdjacentHTML('beforeend', `<p class="muted acc-help">${text}</p>`);
   const counts = (r) => `<span class="counts"><span class="j-blunder">${r.blunders}??</span> <span class="j-mistake">${r.mistakes}?</span> ✓</span>`;
@@ -1932,8 +2047,10 @@ function renderMyGames() {
   box.innerHTML = '';
   const shown = new Set();
 
-  if (!hasName) note('Enter your Lichess or chess.com username above and press Find my games.');
-  else if (!recent.loaded) note(recent.offline ? 'Could not reach Lichess or chess.com. Are you online?' : 'Fetching your recent games…');
+  if (!lookupEnabled) note(lookupNote);
+  else if (recent.version < 0) note('Could not read saved accounts. Reload to try again.');
+  else if (!hasName) note('Enter your Lichess or chess.com username above and press Find my games.');
+  else if (!recent.loaded) note(recent.offline ? 'Could not reach Lichess or chess.com. Are you online?' : recent.pending ? 'Fetching your recent games…' : 'Press Refresh to load your recent games.');
   else if (!recent.games.length) note('No games found for that username yet.');
   if (recent.games.length) {
     section('Recent on Lichess / chess.com');
@@ -1975,7 +2092,7 @@ function renderMyGames() {
       row.onclick = open(r.id);
       box.appendChild(row);
     }
-  } else if (!recent.games.length && !reviews.length) {
+  } else if (lookupEnabled && !recent.games.length && !reviews.length) {
     note('No reviewed games yet. Find your games using a username, or use “Or, you can also paste a game”.');
   }
   renderMyGamesFoot();
@@ -1996,7 +2113,7 @@ function toggleMyGames(open = $('mygames').hidden) {
   $('sync').setAttribute('aria-expanded', String(open));
   if (open) {
     renderMyGames();
-    if (!recent.loaded) refreshLichessGames(true);
+    if (!recent.loaded && !recent.offline) refreshLichessGames(true);
   }
 }
 
@@ -2014,7 +2131,12 @@ function pickNewest(n = 5) {
 // Reviews run one after another; each finished game shows ✓ in the list at once, so you can
 // open it while the rest continue. At the end the first one opens, unless you moved on.
 async function reviewBatch(ids) {
-  if (batch.running || !ids.length) return;
+  if (!lookupEnabled || batch.running || !ids.length) return;
+  const owner = recent;
+  if (await readAccounts() || owner !== recent || batch.running) {
+    if (owner !== recent && gamesVisible()) refreshLichessGames();
+    return;
+  }
   batch.running = true;
   picked.clear();
   renderMyGames();
@@ -2024,7 +2146,9 @@ async function reviewBatch(ids) {
     for (let i = 0; i < ids.length; i++) {
       const prefix = ids.length > 1 ? `Game ${i + 1} of ${ids.length}: ` : '';
       let job;
-      try { ({ job } = await api('/api/recent/review', { id: ids[i] })); } catch (e) { showError(e.message); continue; }
+      if (owner !== recent) break;
+      try { ({ job } = await api('/api/recent/review', { id: ids[i], version: owner.version })); }
+      catch (e) { await checkAccounts(); showError(e.message); continue; }
       for (;;) {
         let s;
         try { s = await api('/api/review/status', { job }); } catch (e) { showError(e.message); break; }

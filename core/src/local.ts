@@ -86,18 +86,34 @@ export const coachEvaluator = () => (coachEval ??= new EngineEvaluator(work ?? l
 
 // ---------- settings ----------
 
-type Settings = typeof DEFAULTS;
+type Settings = typeof DEFAULTS & { accountVersion?: number };
 
-async function settings(): Promise<Settings> {
-  const saved = (await tx<Partial<Settings> | undefined>('meta', 'readonly', (s) => s.get('settings'))) || {};
+function normalizeSettings(saved: Partial<Settings> = {}): Settings {
   // sync_max is not a setting you can change: the first phone version (default 5) saved it with
   // the rest, and a saved 5 would keep reviewing 5 games a sync forever.
   const { sync_max: _old, ...kept } = saved;
   return { ...DEFAULTS, ...kept };
 }
 
-async function saveSettings(changes: Record<string, unknown>): Promise<Settings> {
-  const cfg = await settings();
+function accountKey(cfg: Settings): string {
+  return JSON.stringify([cfg.lichess_user, cfg.chesscom_user, cfg.accountVersion ?? 0]);
+}
+
+function observeSettings(cfg: Settings): Settings {
+  const key = accountKey(cfg);
+  if (key !== recentOwner) {
+    recentOwner = key;
+    recentPgns.clear();
+  }
+  return cfg;
+}
+
+async function settings(): Promise<Settings> {
+  return observeSettings(normalizeSettings(await tx('meta', 'readonly', s => s.get('settings'))));
+}
+
+function updateSettings(cfg: Settings, changes: Record<string, unknown>): Settings {
+  const before = accountKey(cfg);
   if ('lichess_user' in changes) {
     const user = String(changes.lichess_user ?? '').trim() || null;
     if (user !== null && !LICHESS_NAME.test(user)) throw new InputError('That is not a valid Lichess username.');
@@ -111,8 +127,27 @@ async function saveSettings(changes: Record<string, unknown>): Promise<Settings>
   if ('auto_sync' in changes) cfg.auto_sync = !!changes.auto_sync;
   if ('explain_inaccuracies' in changes) cfg.explain_inaccuracies = !!changes.explain_inaccuracies;
   if ('sync_max' in changes) cfg.sync_max = Math.max(1, Math.min(Number(changes.sync_max) || DEFAULTS.sync_max, 50));
-  await tx('meta', 'readwrite', (s) => s.put(cfg, 'settings'));
+  if (before !== accountKey(cfg)) cfg.accountVersion = (cfg.accountVersion ?? 0) + 1;
   return cfg;
+}
+
+// Apply only submitted fields to the latest record, including when other tabs save.
+async function saveSettings(changes: Record<string, unknown>): Promise<Settings> {
+  const database = await db();
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction('meta', 'readwrite');
+    const store = transaction.objectStore('meta');
+    const read = store.get('settings');
+    let cfg: Settings;
+    read.onsuccess = () => {
+      try {
+        cfg = updateSettings(normalizeSettings(read.result), changes);
+        store.put(cfg, 'settings');
+      } catch (error) { reject(error); transaction.abort(); }
+    };
+    transaction.oncomplete = () => resolve(observeSettings(cfg));
+    transaction.onabort = () => reject(transaction.error);
+  });
 }
 
 // ---------- reviews ----------
@@ -288,6 +323,7 @@ async function judgeAndQueue(pgn: string, user: string | null, progress?: (done:
 
 // ---------- your recent games (Lichess and chess.com), reviewed or not ----------
 
+let recentOwner = '';
 const recentPgns = new Map<string, string>();
 
 /** Lichess's speed classes from a PGN TimeControl ("180+2": 180 s + 2 s a move; estimated over 40 moves). */
@@ -301,6 +337,9 @@ export function speedOf(tc: string): string | null {
 async function recentGames(cfg: Settings, max = 20) {
   const { pgns, errors } = await fetchYourGames(cfg, max);
   const have = new Set((await allReviews()).map((r) => r.id));
+  if (accountKey(await settings()) !== accountKey(cfg))
+    throw new InputError('Your game accounts changed. Refresh your games.');
+  recentPgns.clear();
   const games = pgns.slice(0, max).map((pgn) => {
     const id = gameId(pgn);
     recentPgns.set(id, pgn);
@@ -328,6 +367,8 @@ function startSync(cfg: Settings): string {
     const fresh: string[] = [];
     Object.assign(job, { stage: 'review', done: 0, total: todo.length });
     for (const pgn of todo) {
+      const current = await settings();
+      if (accountKey(current) !== accountKey(cfg) || (cfg.auto_sync && !current.auto_sync)) break;
       const r = await judgeAndQueue(pgn, yourName(pgn, cfg), (done, total) => { job.positions = { done, total }; });
       delete job.positions;
       fresh.push(r.id);
@@ -357,7 +398,7 @@ async function route(path: string, body: Record<string, any>, signal?: AbortSign
       let syncJob: string | null = null;
       for (const [id, j] of jobs) if (j.kind === 'sync' && (j.state === 'queued' || j.state === 'running')) syncJob = id;
       // With automatic review enabled, sync once when the app opens.
-      if (!syncJob && !autoSynced && cfg.auto_sync && hasName(cfg) && navigator.onLine) syncJob = startSync(cfg);
+      if (!body.skipSync && !syncJob && !autoSynced && cfg.auto_sync && hasName(cfg) && navigator.onLine) syncJob = startSync(cfg);
       autoSynced = true;
       resumeCards();
       return { ...cfg, syncJob, local: true, nodes: REVIEW_NODES, threads: workThreads() };
@@ -366,6 +407,8 @@ async function route(path: string, body: Record<string, any>, signal?: AbortSign
     case '/api/sync/start': {
       const cfg = await settings();
       if (!hasName(cfg)) throw new InputError('Set your Lichess or chess.com username first.');
+      if (body.automatic && (!cfg.auto_sync || body.version !== (cfg.accountVersion ?? 0)))
+        throw new InputError('Your game accounts changed. Check your automatic review setting.');
       return { job: startSync(cfg) };
     }
     case '/api/review/start': {
@@ -379,15 +422,21 @@ async function route(path: string, body: Record<string, any>, signal?: AbortSign
         }),
       };
     }
+    case '/api/recent/settings': return settings(); // Read only, never start a sync.
     case '/api/recent/games': {
       const cfg = await settings();
       if (!hasName(cfg)) throw new InputError('Set your Lichess or chess.com username first.');
+      if (body.accounts && (body.accounts[0] !== cfg.lichess_user || body.accounts[1] !== cfg.chesscom_user ||
+          (body.version !== undefined && body.version !== (cfg.accountVersion ?? 0))))
+        throw new InputError('Your game accounts changed. Reload to see your games.');
       return recentGames(cfg, Math.max(1, Math.min(Number(body.max) || 20, 50)));
     }
     case '/api/recent/review': {
-      const pgn = recentPgns.get(str(body.id));
-      if (!pgn) throw new InputError('That game is not in the list any more; refresh it.');
+      // Reading persisted settings rotates this tab's cache before looking up the ID.
       const cfg = await settings();
+      const pgn = recentPgns.get(str(body.id));
+      if (!pgn || (body.version !== undefined && body.version !== (cfg.accountVersion ?? 0)))
+        throw new InputError('That game is not in the list any more; refresh it.');
       return {
         job: enqueue('review', async (job) => {
           const r = await judgeAndQueue(pgn, yourName(pgn, cfg), (done, total) => { job.done = done; job.total = total; });

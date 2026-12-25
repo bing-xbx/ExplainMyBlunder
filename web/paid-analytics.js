@@ -1,6 +1,6 @@
 // Aggregate paid-feature interest on the production Pages site. No game or chat data is sent.
-const ANALYTICS_ORIGIN = 'https://explainmyblunder.pages.dev';
-export const paidAnalyticsEnabled = () => location.origin === ANALYTICS_ORIGIN;
+
+export const paidAnalyticsEnabled = () => globalThis.embProduction === true;
 
 export function trackPaidInteraction(event) {
   if (!paidAnalyticsEnabled()) return;

@@ -9,7 +9,7 @@ import { parseSan, makeSan } from 'chessops/san';
 
 const core = fileURLToPath(new URL('../', import.meta.url));
 const web = join(core, '../web');
-const origin = 'https://explainmyblunder.pages.dev';
+const origin = '';
 const catalog = JSON.parse(readFileSync(join(core, 'examples/catalog.json'), 'utf8'));
 const reviews = JSON.parse(readFileSync(join(core, 'test/ui/reviews-public.json'), 'utf8'));
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));

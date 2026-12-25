@@ -22,7 +22,7 @@ async function readReportStream(body, receive) {
   }
 }
 
-export function mountGameReport({local, account, getReview, openPlan, enabled = false, ownerPreview = false, anonymous = false, api = '/v1/game-report'}) {
+export function mountGameReport({local, account, verifyReply, getReview, openPlan, enabled = false, ownerPreview = false, anonymous = false, api = '/v1/game-report'}) {
   const panel = document.createElement('section');
   panel.id = 'game-report';
   panel.className = 'tool-panel';
@@ -163,11 +163,12 @@ export function mountGameReport({local, account, getReview, openPlan, enabled = 
         const review=getReview();
         if(!review || review.id!==id) throw Error('Open a reviewed game first.');
         if(anonymous) {
-          const response=await fetch(api,{method:'POST',credentials:'omit',signal:request.signal,
+          const response=await fetch(api,{method:'POST',redirect:'error',credentials:'omit',signal:request.signal,
             headers:{'Content-Type':'application/json','X-Api-Level':'1',
               ...(typeof ReadableStream!=='undefined' ? {'Accept':REPORT_STREAM} : {})},
             body:JSON.stringify({review,side:player})});
           if(!response.ok) throw Error('Your game report is currently unavailable. Please try again later.');
+          if (verifyReply || globalThis.embReleaseQuery) verifyReply(response);
           if(response.headers.get('Content-Type')?.split(';')[0]===REPORT_STREAM) {
             let apply;
             await readReportStream(response.body,event=>{

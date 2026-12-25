@@ -124,6 +124,14 @@ const server = createServer((req, res) => {
   let file = join(WEB, path || 'index.html');
   if (!extname(file) && existsSync(`${file}.html`)) file = `${file}.html`; // /pay -> pay.html, as Cloudflare serves it
   if (!file.startsWith(WEB) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404).end(); return; }
+  if (path === 'deployment.js') {
+    res.writeHead(200, { 'Content-Type':'application/javascript', 'Cache-Control':'no-store' }).end(`
+      export const checkout = null;
+      export async function configure(appConfig) {
+        Object.assign(appConfig, await (await fetch('/config.json')).json());
+      }`);
+    return;
+  }
   const body = path === 'config.json' && config ? JSON.stringify(config) : readFileSync(file);
   res.writeHead(200, { ...headersFor(url.pathname), 'Content-Type': TYPES[extname(file)] || 'application/octet-stream' }).end(body);
 });

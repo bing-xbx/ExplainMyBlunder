@@ -45,7 +45,7 @@ export function createCoachClient(config, {origin, localAvailable = false, trans
         if (entry.api !== api.origin || api.username || api.password ||
           (api.protocol !== 'https:' && !(development && api.protocol === 'http:')) ||
           (!development && privateHost(api.hostname))) throw Error('Use a public HTTPS coach origin.');
-        endpoint = api.origin + '/v1/coach';
+        endpoint = api.origin + '/v1/coach' + (globalThis.embReleaseQuery || '');
       }
       targets.push({...entry, endpoint});
     } else throw Error('Unknown coach protocol.');
@@ -74,6 +74,7 @@ export function createCoachClient(config, {origin, localAvailable = false, trans
       const response = await transport(target.endpoint, {method:'POST', credentials:'omit', redirect:'error',
         signal:AbortSignal.timeout(local ? 180000 : 70000),
         headers:{'Content-Type':'application/json', 'X-Api-Level':'1'}, body:raw});
+      if (target.verifyReply || (!local && globalThis.embReleaseQuery)) target.verifyReply(response);
       const data = await readReply(response);
       if (!response.ok) throw Error(typeof data.error === 'string' ? data.error.slice(0,512) : 'The coach is temporarily unavailable.');
       if ((!local && data.status !== 'done') || typeof data.reply !== 'string' || !data.reply.trim() ||
