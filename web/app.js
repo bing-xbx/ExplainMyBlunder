@@ -1542,6 +1542,7 @@ function renderCoachSelector() {
   select.onchange = () => {
     if (chat.busy || !coachClient) return;
     coachClient.select(select.value);
+    preparedPosition = null;
     chat.history = [];
     $('chat-log').replaceChildren();
     $('chat-count').textContent = '';
@@ -1549,6 +1550,31 @@ function renderCoachSelector() {
     showPlusCard();
   };
 }
+
+// Prepare only local chess evidence, once per draft. Never pre-send text,
+// history or a provider request. Send can join the same in-flight search.
+let preparedPosition = null;
+function positionEvidence(tools, fen, you) {
+  const job = preparedPosition;
+  if (job && job.fen === fen && job.you === you && job.tools === tools) return job.result;
+  return tools.runCoachTool('engine_analyse', { fen, lines: 3 }, you, tools.coachEvaluator());
+}
+
+$('chat-input').addEventListener('input', async () => {
+  const target = coachClient?.selected;
+  if (account.enabled() || chat.busy || preparedPosition || !backend.local || !state.node ||
+      target?.kind !== 'position-v1' || !target.endpoint || !$('chat-input').value.trim()) return;
+  const fen = state.node.rec.fen, you = state.you || 'white';
+  let result;
+  try {
+    result = positionEvidence(backend.local, fen, you);
+    preparedPosition = { tools: backend.local, fen, you, result };
+    await result;
+  } catch {
+    // A failed speculative check must not prevent a normal attempt on Send.
+    if (preparedPosition?.result === result) preparedPosition = null;
+  }
+});
 
 async function askConfigured(question, context) {
   if (!coachClient) throw new Error('This coach is currently unavailable.');
@@ -1563,9 +1589,10 @@ async function askConfigured(question, context) {
     ? { fen: card.start.fen, played: card.lineA.plies.slice(0, 12).map(p => p.uci),
         better: card.lineB.plies.slice(0, 12).map(p => p.uci) } : null;
   $('chat-status').textContent = 'Checking the position with the engine…';
+  const conversation = chat.history;
   const tools = backend.local || await import('/core.js');
-  const engine = await tools.runCoachTool('engine_analyse', { fen: context.board_now.fen, lines: 3 },
-    context.you, tools.coachEvaluator());
+  const engine = await positionEvidence(tools, context.board_now.fen, context.you);
+  if (chat.history !== conversation) return;
   $('chat-status').textContent = 'Asking the coach…';
   return coachClient.send({question,context,history,analysis:{engine,review}});
 }
@@ -1594,7 +1621,9 @@ async function askCoach(history, context) {
 }
 
 async function sendChat(text, source = 'chat') {
+  const conversation = chat.history;
   await appReady;
+  if (conversation !== chat.history) return;
   text = (text || '').trim();
   if (!text || chat.busy) return;
   setSheet('chat');
@@ -1603,7 +1632,7 @@ async function sendChat(text, source = 'chat') {
   chat.busy = true;
   $('coach-select').disabled = true;
   addMsg('user', text, { where: $('context').innerText });
-  chat.history.push({ role: 'user', text });
+  conversation.push({ role: 'user', text });
   $('chat-input').value = '';
   $('chat-status').textContent = configuredCoach() ? 'Asking the coach…' : 'Thinking, and checking with the engine…';
   const pending = document.createElement('div');
@@ -1620,14 +1649,17 @@ async function sendChat(text, source = 'chat') {
     const r = configuredCoach() ? await askConfigured(text, chatContext())
       : coachMode() ? await askCoach(chat.history, chatContext())
       : await api('/api/chat', { history: chat.history, context: chatContext() });
+    if (chat.history !== conversation) return; // Another game replaced this conversation.
     if (coachMode()) account.refreshMe();
     chat.history.push({ role: 'assistant', text: r.reply });
     addMsg('assistant', r.reply, r);
     $('chat-count').textContent = `(${chat.history.length / 2} question${chat.history.length > 2 ? 's' : ''})`;
   } catch (e) {
-    chat.history.pop();
+    if (chat.history !== conversation) return;
+    conversation.pop();
     addMsg('assistant', e.message);
   } finally {
+    preparedPosition = null;
     chat.busy = false;
     pending.remove();
     $('chat-send').disabled = false;
@@ -1739,6 +1771,8 @@ $('plan-delete').onclick = () => {
 };
 
 function resetChat() {
+  preparedPosition = null;
+  $('chat-input').value = '';
   chat.history = [];
   $('chat-log').innerHTML = '';
   $('chat-count').textContent = '';
