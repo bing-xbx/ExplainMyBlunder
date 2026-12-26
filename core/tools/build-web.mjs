@@ -23,7 +23,7 @@ copyFileSync(join(sfDir, '..', 'Copying.txt'), join(out, 'Copying.txt'));
 
 // The service worker: every file the app needs offline, and a version that changes whenever one does.
 const FILES = [
-  '/', '/app.js', '/highlights.js', '/account.js', '/paid-analytics.js', '/coach-client.js', '/game-report.js', '/core.js', '/style.css', '/brand.svg', '/favicon.ico', '/favicon-gold-v1.svg', '/config.json', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png',
+  '/', '/app.js', '/highlights.js', '/account.js', '/paid-analytics.js', '/coach-client.js', '/game-report.js', '/feedback.js', '/core.js', '/style.css', '/brand.svg', '/favicon.ico', '/favicon-gold-v1.svg', '/config.json', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png',
   '/vendor/chessground/chessground.min.js', '/vendor/chessground/chessground.base.css',
   '/vendor/chessground/chessground.brown.css', '/vendor/chessground/chessground.cburnett.css',
   '/vendor/stockfish/stockfish-19-lite-single.js', '/vendor/stockfish/stockfish-19-lite-single.wasm',
@@ -46,7 +46,29 @@ for (const name of ['sitemap.xml', 'robots.txt']) hash.update(name).update(readF
 for (const file of ['test/ui/monkey.mjs', 'test/ui/security.mjs']) {
   hash.update(file).update(readFileSync(file));
 }
-const version = hash.digest('hex').slice(0, 12);
+let version = hash.digest('hex').slice(0, 12);
+// A clean standalone build has no feedback destination. Reproduce the hosted
+// static variant in a fresh copy with its public config and exact HTTPS origin.
+if (process.env.APP_STAGE_ORIGIN) {
+  const config = JSON.parse(readFileSync('../web/config.json', 'utf8'));
+  const stage = process.env.APP_STAGE_ORIGIN;
+  const api = config.coach?.backends?.[0]?.api;
+  for (const origin of [stage, api]) {
+    if (new URL(origin).origin !== origin || !/^https:\/\/[a-z0-9.-]+$/.test(origin)) throw Error('Invalid origin');
+  }
+  if (config.feedback !== 'private-stage' || config.reports.api !== api + '/v1/game-report') throw Error('Invalid settings');
+  const feedback = readFileSync('../web/feedback.js', 'utf8');
+  if (!feedback.includes("const stage='';\nconst api='';")) throw Error('Use unbound source');
+  writeFileSync('../web/feedback.js', feedback.replace("const stage='';\nconst api='';",
+    () => `const stage='${stage}';\nconst api='${api}/v1/';`));
+  const hosted = createHash('sha256');
+  for (const file of readdirSync('../web', {recursive:true, withFileTypes:true})
+      .filter(f => f.isFile() && f.name !== 'sw.js')
+      .map(f => join(f.parentPath, f.name).slice(7)).sort()) {
+    hosted.update(file).update(readFileSync(join('../web', file)));
+  }
+  version = hosted.digest('hex').slice(0,12);
+}
 // About shows when the app last changed: the last commit touching what the build reads, so a push
 // that changes only docs keeps the same stamp (and the same sw.js: no needless update on phones).
 // Builds without Git history can supply the version timestamp through APP_COMMIT.

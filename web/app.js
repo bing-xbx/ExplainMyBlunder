@@ -6,6 +6,7 @@ import * as account from '/account.js';
 import { paidAnalyticsEnabled, trackPaidInteraction } from '/paid-analytics.js';
 import { createCoachClient } from '/coach-client.js';
 import { gameHighlights, materialOf } from '/highlights.js';
+import { enableFeedback, feedbackButton, feedbackGame, feedbackPlayer, preserveFeedbackFocus } from '/feedback.js';
 import { mountGameReport } from '/game-report.js';
 
 
@@ -121,6 +122,7 @@ async function chooseBackend() {
     try { coachClient = createCoachClient(appConfig.coach, { origin: location.origin, localAvailable }); }
     catch { coachClient = null; }
   }
+  await enableFeedback(appConfig.feedback, appConfig.feedbackSource);
   renderCoachSelector();
   showSupport();
   const reportsEnabled = appConfig.reports?.enabled === true;
@@ -299,6 +301,7 @@ function setGame(records, headers, review = null, example = null) {
   state.flipped = false; // a new game starts with your side at the bottom
   state.compare = null;
   state.root = buildTree(records, review);
+  feedbackGame(review?.id, records);
   resetChat();
   renderMoments();
   show(state.root); // always start from the first move, like Lichess
@@ -415,12 +418,14 @@ function refreshAnnotations(main) {
   if (!state.compare) renderContext();
   renderStrip();
   renderMoments();
-  renderMoves();
-  renderExplain();
-  if (!state.compare) {
-    renderCaption();
-    cg.setAutoShapes(shapesFor(state.node));
-  }
+  preserveFeedbackFocus(() => {
+    renderMoves();
+    renderExplain();
+    // The caption above the phone explanation can grow when the card arrives.
+    // Finish that layout change before measuring the replacement trigger.
+    if (!state.compare) renderCaption();
+  });
+  if (!state.compare) cg.setAutoShapes(shapesFor(state.node));
 }
 
 // You are looking at a judged move whose explanation is not ready: build that one next.
@@ -870,9 +875,16 @@ function commentFor(node) {
   const m = node.moment;
   const c = document.createElement('div');
   c.className = `comment jb-${m.judgement || 'none'}`;
+  function addChallenge() {
+    if (node.kind === 'user' || !JUDGE[m.judgement] || m.isBest) return;
+    const move = moveLabel(node.rec, true) + node.rec.san;
+    const button = feedbackButton('move', {move, verdict: JUDGE[m.judgement]}, node.parent?.rec.fen);
+    if (button) c.append(button);
+  }
   if (!node.card) {
     c.innerHTML = `<b class="j-${m.judgement}">${JUDGE[m.judgement]}.</b> ${escapeHtml(m.bestSan)} was best.` +
       (m.pending ? ' <span class="muted">The explanation is being worked out; it appears here in a moment.</span>' : '');
+    addChallenge();
     return c;
   }
   const r = node.card.reasons || {};
@@ -964,6 +976,7 @@ function commentFor(node) {
     actions.appendChild(ai);
   }
   c.appendChild(actions);
+  addChallenge();
   return c;
 }
 
@@ -1487,7 +1500,7 @@ function showPlusCard() {
     $('chat-plus').hidden = false;
     $('chat-plus').querySelector('p').textContent = coachClient?.selected?.kind === 'local-chat'
       ? 'Your local coach runs through this app on your computer. It receives your question, conversation and game context. Switching coaches starts a new conversation. Answers can contain mistakes.'
-      : 'Ask about your game, a reviewed move or a position you try. No sign-in needed. Your question, recent conversation, current position and relevant analysis go directly to the online coach. Player names and the full game are not sent automatically. Daily limits apply. Answers can contain mistakes.';
+      : 'AI coaching is paused on staging. You can still review moves, compare lines and flag mistakes.';
     $('chat-plus-signin').hidden = true;
     $('chat-plus-soon').hidden = true;
     $('chat-plus-link').hidden = true;
@@ -1562,6 +1575,7 @@ function positionEvidence(tools, fen, you) {
 
 $('chat-input').addEventListener('input', async () => {
   const target = coachClient?.selected;
+  if (target?.kind === 'position-v1') return; // Paused staging never needs speculative analysis.
   if (account.enabled() || chat.busy || preparedPosition || !backend.local || !state.node ||
       target?.kind !== 'position-v1' || !target.endpoint || !$('chat-input').value.trim()) return;
   const fen = state.node.rec.fen, you = state.you || 'white';
@@ -1627,6 +1641,13 @@ async function sendChat(text, source = 'chat') {
   text = (text || '').trim();
   if (!text || chat.busy) return;
   setSheet('chat');
+  if (coachClient?.selected?.kind === 'position-v1') {
+    const status = $('chat-status');
+    status.setAttribute('role', 'status');
+    status.textContent = 'AI coaching is paused on staging. No question was sent.';
+    status.scrollIntoView({block:'nearest'});
+    return;
+  }
   if (source === 'chat') trackPaidInteraction('coach_chat_submit');
   if (freePlan() || (coachMode() && !account.paid())) { answerFreePlan(text); return; }
   chat.busy = true;
@@ -1657,7 +1678,7 @@ async function sendChat(text, source = 'chat') {
   } catch (e) {
     if (chat.history !== conversation) return;
     conversation.pop();
-    addMsg('assistant', e.message);
+    addMsg('assistant', e.message==='Failed to fetch' ? 'The staging coach could not be reached. No answer was received.' : e.message);
   } finally {
     preparedPosition = null;
     chat.busy = false;
@@ -1683,9 +1704,10 @@ function explainWithAi(node) {
 // ---------- the account (only with a backend in config.json) ----------
 
 function renderPlan() {
-  reportUI?.refreshAccess();
   const me = account.info();
   const signed = account.signedIn();
+  feedbackPlayer(signed, me);
+  reportUI?.refreshAccess();
   const serverLogin = appConfig.backend?.session_login === true;
   const singleAccount = appConfig.backend?.single_account === true;
   const reportPreview = appConfig.reports?.owner_preview === true;
@@ -2054,6 +2076,7 @@ document.addEventListener('pointerdown', (e) => {
 $('whatif').checked = localStorage.getItem('whatif') !== '0';
 $('whatif').onchange = (e) => { localStorage.setItem('whatif', e.target.checked ? '1' : '0'); e.target.blur(); };
 document.addEventListener('keydown', (e) => {
+  if (document.querySelector("#feedback[open]")) return;
   // Text fields keep their keys; checkboxes and buttons do not.
   const t = e.target;
   if (t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || (t.tagName === 'INPUT' && t.type !== 'checkbox')) return;

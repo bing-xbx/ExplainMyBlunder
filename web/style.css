@@ -475,3 +475,42 @@ button:disabled { opacity: .6; cursor: default; }
 .move-note { display: block; text-align: left; width: 100%; cursor: pointer; font: inherit; color: inherit; }
 .move-note-text { display: block; margin-top: .3em; }
 .moment[aria-current="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* Feedback stays above the active review without moving the board. */
+.header-row:has(.feedback-link) { flex-wrap: wrap; }
+/* Keep native text navigation and let long dialogs scroll independently. */
+html:has(#feedback[open]) { overflow: hidden; }
+button.feedback-link { scroll-margin-block: 8px; color: #a7cef5; min-height: 40px; text-underline-offset: 3px; }
+#feedback { overflow: auto; width: min(440px, 94vw); max-height: 92dvh; padding: 22px; border: 1px solid #625e57;
+  border-radius: 14px; color: var(--text); background: var(--panel); box-shadow: 0 18px 64px #0008; }
+#feedback::backdrop { background: #100f0dbd; }
+#feedback form { display: grid; gap: 14px; }
+#feedback h2, #feedback p { margin: 0; }
+#feedback small { color: #e6bf80; font-weight: 700; letter-spacing: .12em; }
+#feedback #fb-context { color: #afd6fc; font-weight: 600; }
+#feedback fieldset { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; border: 0; }
+#feedback legend { padding: 0 0 8px; }
+#feedback fieldset label, #feedback select, #feedback textarea { border-radius: 7px; border: 1px solid #69655e;
+  background: #252320; color: inherit; padding: 9px; font: inherit; }
+#feedback fieldset label { display: flex; align-items: center; gap: 6px; cursor: pointer; min-height: 42px; }
+#feedback input { margin: 0; accent-color: #91caff; }
+#feedback label:has(:checked) { border-color: #91caff; color: #b9dbff; }
+#feedback textarea { width: 100%; display: block; margin-top: 5px; resize: vertical; font-size: 16px; }
+#feedback code { display: block; overflow-wrap: anywhere; font-size: .88em; margin-top: 5px; }
+#feedback #fb-privacy { color: #c2beb7; font-size: .94em; }
+#feedback [role=alert] { color: #ffb29f; }
+#feedback [role=alert]:empty { display: none; }
+#feedback footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+#feedback footer button { padding-inline: 9px; }
+#feedback button { min-height: 44px; }
+#feedback :focus-visible, button.feedback-link:focus-visible { outline: 3px solid #f8ce85; outline-offset: 2px; }
+#feedback form { grid-template-columns: minmax(0,1fr); }
+#fb-preview { margin: 0; padding: 10px; background: #252320; color: #dcecff;
+  font-size: .9em; white-space: pre-wrap; overflow-wrap: anywhere; }
+#feedback .sample { background: transparent; border: 1px dashed #91caff; color: #afd6fc; }
+#fb-disclosure, #fb-issue { overflow-wrap: anywhere; color: #afd6fc; }
+#fb-disclosure { font-size: .92em; }
+#fb-confirm { display: grid; gap: 10px; border-top: 1px solid #69655e; padding: 12px 0; }
+#fb-confirm[hidden] { display: none; }
+#fb-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
+#fb-issue { display: block; padding: 12px 0; text-decoration: underline; }
