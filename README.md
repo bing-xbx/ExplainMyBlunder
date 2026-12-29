@@ -66,7 +66,7 @@ With Chrome installed, `npm run test:examples` checks real in-app loading, annot
 
 ## Layout
 
-- `web/`: the page (`index.html`, `app.js`, `style.css`), `config.json` (see below), and Lichess's board, chessground, vendored in `web/vendor/chessground/`.
+- `web/`: the page (`index.html`, `app.js`, `style.css`), its colour themes (`appearance.js` and the variables at the top of `style.css`), its fonts (`web/vendor/fonts/`), `config.json` (see below), and Lichess's board, chessground, vendored in `web/vendor/chessground/`.
 - `core/src/`: the chess logic in TypeScript on top of chessops: game records, the engine over UCI in a Web Worker, judging moves the way Lichess does, finding and explaining the blunders, interactive move exploration ("Explain moves I try"), and the in-page answers to every `/api` route of the page.
 - `core/test/`: unit, parity and browser tests; public-game fixtures provide repeatable examples.
 - `core/src/sw.js`: the offline service worker. The build stamps it with a hash of every app file, so each deploy is a new version that downloads whole and switches at the next launch.

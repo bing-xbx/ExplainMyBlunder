@@ -85,7 +85,7 @@ async function invariants(page, screen) {
     const pieces = document.querySelectorAll('#board piece:not(.ghost):not(.fading)').length;
     if (!document.getElementById('board').hidden && (pieces < 2 || pieces > 32)) bad.push(`${pieces} pieces on the board`);
     if (document.documentElement.scrollWidth > innerWidth + 1) bad.push(`page scrolls sideways (${document.documentElement.scrollWidth} > ${innerWidth})`);
-    const current = document.querySelectorAll(screen === 'desktop' ? '#moves .mv.current' : '#strip .mv.current');
+    const current = document.querySelectorAll('#moves .mv.current');
     if (current.length > 1) bad.push(`${current.length} moves marked current`);
     for (const b of document.querySelectorAll('button')) {
       if (!visible(b)) continue;
@@ -96,7 +96,7 @@ async function invariants(page, screen) {
     const ctx = document.getElementById('context');
     if (ctx.classList.contains('ctx-game') && ctx.querySelector('[class^="j-"]') && !document.getElementById('board').hidden &&
         !document.querySelector('#board svg line[stroke="#3aa655"]')) bad.push('judged move without the green best-move arrow');
-    // In every comment the main line comes first and the "skip a move" line below it.
+    // In every explanation a "skip a move" line comes below a main line, never first.
     for (const subs of document.querySelectorAll('.comment .subs')) {
       const rows = [...subs.children].filter((e) => e.classList.contains('vline'));
       const pass = rows.findIndex((e) => e.classList.contains('v-pass'));
@@ -120,7 +120,7 @@ async function visibleHandles(page, selector) {
 async function act(page, rand, screen) {
   const pick = (xs) => xs[Math.floor(rand() * xs.length)];
   const roll = rand();
-  if (roll < 0.35) { // tap a move: in the move list, a variation, the strip, the engine line or the blunder list
+  if (roll < 0.35) { // tap a move: in the move list, a variation, the engine line or the list of moments
     const el = pick(await visibleHandles(page, '.mv:not(.placeholder), #pv .m, .moment'));
     if (!el) return 'no moves to tap';
     const label = await el.evaluate((e) => e.innerText.slice(0, 30));
@@ -138,7 +138,7 @@ async function act(page, rand, screen) {
     return `nav ${how}`;
   }
   if (roll < 0.75) { // any other visible button, tab, fold or checkbox (not the ones that leave the page)
-    const skip = ['sync', 'review', 'chat-send', 'mygames-review', 'mygames-newest', 'mygames-refresh', 'inaccuracies', 'autosync'];
+    const skip = ['find-games', 'save-accounts', 'review', 'chat-send', 'mygames-review', 'mygames-newest', 'mygames-refresh', 'inaccuracies', 'autosync'];
     const all = await visibleHandles(page, 'button, summary, input[type=checkbox], .chip');
     const ok = [];
     for (const h of all) if (!skip.includes(await h.evaluate((e) => e.id))) ok.push(h);

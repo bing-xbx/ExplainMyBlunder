@@ -23,7 +23,9 @@ copyFileSync(join(sfDir, '..', 'Copying.txt'), join(out, 'Copying.txt'));
 
 // The service worker: every file the app needs offline, and a version that changes whenever one does.
 const FILES = [
-  '/', '/app.js', '/highlights.js', '/account.js', '/paid-analytics.js', '/coach-client.js', '/game-report.js', '/core.js', '/style.css', '/brand.svg', '/favicon.ico', '/favicon-gold-v1.svg', '/deployment.js', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png',
+  '/', '/app.js', '/highlights.js', '/account.js', '/paid-analytics.js', '/coach-client.js', '/game-report.js', '/core.js', '/style.css', '/appearance.js', '/brand.svg', '/favicon.ico', '/favicon-gold-v1.svg', '/deployment.js', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png',
+  '/vendor/fonts/source-sans-3-latin-wght-normal.woff2', '/vendor/fonts/source-sans-3-latin-ext-wght-normal.woff2',
+  '/vendor/fonts/source-serif-4-latin-opsz-normal.woff2', '/vendor/fonts/source-serif-4-latin-ext-wght-normal.woff2',
   '/vendor/chessground/chessground.min.js', '/vendor/chessground/chessground.base.css',
   '/vendor/chessground/chessground.brown.css', '/vendor/chessground/chessground.cburnett.css',
   '/vendor/stockfish/stockfish-19-lite-single.js', '/vendor/stockfish/stockfish-19-lite-single.wasm',

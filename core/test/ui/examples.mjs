@@ -20,7 +20,7 @@ const server=createServer((req,res)=>{
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const base='http://127.0.0.1:'+server.address().port;
-const chrome=[process.env.CHROME_PATH,'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome','/usr/bin/chromium'].find(p=>p&&existsSync(p));
+const chrome=[process.env.CHROME_PATH,'C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe','/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','/usr/bin/google-chrome','/usr/bin/chromium'].find(p=>p&&existsSync(p));
 let browser;
 try {
   browser=await puppeteer.launch({executablePath:chrome,headless:true,args:process.env.CI?['--no-sandbox']:[]});
@@ -65,7 +65,7 @@ try {
     await resizePage.keyboard.press('Home');
     assert((await sizes()).board>=280,'Minimum size keeps the board usable');
   }
-  await resizePage.click('#moves .card-actions button');
+  await resizePage.click('#explain .card-actions button');
   await resizePage.waitForFunction(() => !document.getElementById('compare').hidden);
   const compareWidth = await resizePage.$eval('#board-wrap', e => e.getBoundingClientRect().width);
   const compareHandle = await resizePage.$eval('#board-splitter', e => {const r=e.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+40};});
@@ -102,8 +102,8 @@ try {
       await page.evaluate(async r=>(await import('/core.js')).importReviews([r]),seed);
       const savedBefore=await page.evaluate(async id=>(await import('/core.js')).localApi('/api/review',{id}),seed.id);
       await page.goto(base+'/?example='+example.slug);
-      await page.waitForFunction(()=>!document.getElementById('example-guide').hidden && document.querySelector('#moves .comment'));
-      const panel=width<820?'#explain':'#moves';
+      await page.waitForFunction(()=>!document.getElementById('example-guide').hidden && document.querySelector('#explain .comment'));
+      const panel='#explain';
       const review=JSON.parse(readFileSync(join(web,'examples',example.slug,'review.json'),'utf8'));
       const card=review.moments[0].card;
       assert((await page.$eval(panel,e=>e.textContent)).includes(card.summary),'The app must show the unchanged review explanation');
@@ -158,11 +158,12 @@ try {
           }, san, label);
           assert((await page.$eval('#caption',e=>e.textContent)).includes(lesson));
           await page.click('[data-nav="prev"]');
-          await page.$$eval('#moves button.move-note', (comments, san) => {
-            const button = comments.find(b => b.querySelector('b').textContent.includes(san));
-            if (!button) throw Error('Missing clickable move annotation ' + san);
-            button.click();
+          await page.$$eval('#moves .row .mv', (moves, san) => {
+            const move = moves.find(m => m.textContent === san);
+            if (!move) throw Error('Missing move in the scoresheet ' + san);
+            move.click();
           }, san);
+          assert((await page.$eval('#explain .move-note',e=>e.textContent)).includes(label),'A good move explains itself');
           assert((await page.$eval('#moves .mv.current',e=>e.textContent)).includes(san));
           assert((await page.$eval('#moments-body [aria-current="true"]',e=>e.textContent)).includes(san));
         }
@@ -181,7 +182,7 @@ try {
         await page.mouse.move(to.x,to.y,{steps:12}); await page.mouse.up();
         await page.waitForFunction(()=>document.querySelector('#moves .mv.user')?.textContent.includes('Nc6'));
         await page.waitForFunction(()=>!document.getElementById('progress').textContent.includes('Explaining') &&
-          [...document.querySelectorAll('#moves .comment')].some(e=>e.textContent.includes('What if')&&e.querySelector('.v-best')),{timeout:120000});
+          [...document.querySelectorAll('#explain .comment')].some(e=>e.textContent.includes('What if')&&e.querySelector('.v-best')),{timeout:120000});
         assert(!(await page.$eval('#error',e=>e.textContent)),'Real what-if analysis must succeed');
       }
       if(width===1440 && process.argv.includes('--screenshots') && example.slug!=='missed-winning-chance'){
@@ -197,7 +198,6 @@ try {
       assert.deepEqual(saved.reviews.map(r=>r.id),[seed.id],'Demo must not replace or add saved reviews');
       assert(!requests.some(url=>url.includes('/api/review/start')),'No full game analysis required');
       if(width<820) await page.click('#sheet-tabs [data-sheet="games"]');
-      else await page.click('#sync');
       await page.click('#mygames-list .mg-row.reviewed');
       await page.waitForFunction(()=>document.getElementById('example-guide').hidden && !new URLSearchParams(location.search).has('example'));
       assert.deepEqual(errors,[]);
