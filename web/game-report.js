@@ -25,26 +25,28 @@ async function readReportStream(body, receive) {
 export function mountGameReport({local, account, verifyReply, getReview, openPlan, enabled = false, ownerPreview = false, anonymous = false, api = '/v1/game-report'}) {
   const panel = document.createElement('section');
   panel.id = 'game-report';
-  panel.className = 'tool-panel';
-  panel.dataset.toolPanel = 'report';
   panel.setAttribute('aria-label','Whole-game analysis');
   panel.innerHTML = `<h2>Game report <span class="plus-badge" ${local || anonymous ? 'hidden' : ''}>Plus</span></h2>
     <p class="muted">Summary, time management and growth opportunities from your engine analysis.</p>
     <div id="game-report-access" role="status"></div>
     <button id="game-report-plan" hidden></button>
-    <p id="game-report-options"><label>Your side <select id="game-report-side"><option value="white">White</option><option value="black">Black</option></select></label></p>
+    <p id="game-report-options"><label>Your side <select id="game-report-side"><option value="white">White</option><option value="black">Black</option></select></label>
+      <button id="game-report-create" disabled>Create report</button></p>
     <p id="game-report-status" role="status">Open a reviewed game first.</p>
-    <a id="game-report-open" class="link-btn" target="_blank" rel="noopener" hidden>Open in new tab ↗</a>
+    <a id="game-report-open" class="link-btn" target="_blank" rel="noopener" hidden>Open in a new tab</a>
     <details><summary>How this report is made</summary><p>Engine scores and legal move sequences supply the evidence.${local ? '' : ' Online reports send this game’s analysis to the report service. An AI model may refine the wording using selected moves and engine evidence.'}</p></details>
     <div id="game-report-result"></div>`;
   const tab = document.createElement('button');
-  tab.dataset.sheet = 'report';tab.textContent = 'Game report';
+  tab.dataset.sheet = 'report';tab.textContent = 'Report';
   tab.setAttribute('aria-controls',panel.id);tab.setAttribute('aria-pressed','false');
-  document.querySelector('#sheet-tabs [data-sheet="explain"]').after(tab);
-  document.getElementById('sheet-tabs').after(panel);
+  document.querySelector('#sheet-tabs [data-sheet="games"]').after(tab);
+  document.getElementById('sheet-tabs').before(panel);
+  document.getElementById('report-btn').hidden = false;
   const $ = id => panel.querySelector('#'+id);
   const side=$('game-report-side'),status=$('game-report-status'),result=$('game-report-result');
-  const link=$('game-report-open'),access=$('game-report-access'),plan=$('game-report-plan');
+  const link=$('game-report-open'),access=$('game-report-access'),plan=$('game-report-plan'),create=$('game-report-create');
+  // The first report of a game is made when you ask for it; after that, changing sides makes the other one.
+  let wanted=false;
   let game=null,request=null,generation=0,shownKey=null,blob=null,paidDenied=false;
   const readyMessage='Report ready. Explore a position to see it on the board.';
   const refiningMessage='Report ready. Refining summary…';
@@ -84,10 +86,12 @@ export function mountGameReport({local, account, verifyReply, getReview, openPla
     else showAccess();
   }
   document.addEventListener('review-state',event=>{
+    if(event.detail?.id!==game?.id) wanted=false;
     game=event.detail;side.value=game?.side||'white';reset();
   });
   side.onchange=reset;
-  document.addEventListener('click',event=>{if(tab.contains(event.target)) showReport();});
+  create.onclick=()=>{wanted=true;showReport();};
+  document.addEventListener('sheet-change',event=>{if(event.detail==='report') showReport();});
   function updateBlob(html) {
     if(blob) URL.revokeObjectURL(blob);
     blob=URL.createObjectURL(new Blob([html],{type:'text/html'}));
@@ -147,7 +151,9 @@ export function mountGameReport({local, account, verifyReply, getReview, openPla
   }
   async function showReport() {
     if(!active() || !showAccess()) return;
+    create.disabled=!game?.id;create.hidden=wanted;
     if(!game?.id) {status.textContent='Open a reviewed game first.';return;}
+    if(!wanted) {status.textContent='';return;}
     const key=`${game.id}:${side.value}`;
     if(request || shownKey===key) return;
     const token=++generation,id=game.id,player=side.value;

@@ -213,8 +213,8 @@ try {
     await native.waitForFunction(n => document.querySelectorAll('#chat-log .msg.assistant').length === n &&
       !document.getElementById('chat-status').textContent,{},index+1);
     check(await native.evaluate(() => !document.querySelector('.coach-pending') &&
-      !document.getElementById('chat-send').disabled && document.getElementById('chat-send').textContent === 'Send'),
-      `loading clears and Send returns after ${status === 200 ? 'success' : 'failure'}`);
+      !document.getElementById('chat-send').disabled && document.getElementById('chat-send').textContent === 'Ask'),
+      `loading clears and Ask returns after ${status === 200 ? 'success' : 'failure'}`);
   }
   await native.close();
 
@@ -295,6 +295,8 @@ try {
   await page.evaluate((id) => document.querySelector(`.mg-row[data-id="${id}"]`).click(), REVIEWS[0].id);
   await page.waitForFunction(() => document.querySelector('#explain .moment'));
   await page.click('#sheet-tabs [data-sheet="report"]');
+  check(svc.reportCalls.length===0, 'opening the report tab alone generates nothing');
+  await page.click('#game-report-create');
   await page.waitForSelector('#game-report-frame');
   const paidFrame=await(await page.$('#game-report-frame')).contentFrame();
   await paidFrame.waitForSelector('h1');
@@ -408,10 +410,11 @@ try {
   await anonymous.waitForFunction(()=>document.querySelector('#explain .moment'));
   const beforeAnonymousCalls=svc.reportCalls.length;
   await anonymous.click('#sheet-tabs [data-sheet="report"]');
+  await anonymous.click('#game-report-create');
   await anonymous.waitForSelector('#game-report-frame');
   const anonymousFrame=await(await anonymous.$('#game-report-frame')).contentFrame();
   await anonymousFrame.waitForSelector('h1');
-  check((await anonymousFrame.$eval('h1',e=>e.textContent))==='Fixture server report', 'no sign-in: opening the report tab renders the server report');
+  check((await anonymousFrame.$eval('h1',e=>e.textContent))==='Fixture server report', 'no sign-in: Create report renders the server report');
   check(svc.reportCalls.length===beforeAnonymousCalls+1 && accountRequests.length===0, 'no sign-in: one report request and no account/authentication requests');
   check(await hidden(anonymous,'plan-wrap'), 'no sign-in: account controls stay hidden');
   check(await hidden(anonymous,'game-report-access'), 'no sign-in: no subscription or owner-preview gate');

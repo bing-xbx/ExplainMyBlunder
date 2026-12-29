@@ -21,218 +21,235 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="ExplainMyBlunder">
-  <meta name="theme-color" content="#262421">
+  <meta name="theme-color" content="#1f1f1e">
   <link rel="stylesheet" href="/vendor/chessground/chessground.base.css">
   <link rel="stylesheet" href="/vendor/chessground/chessground.brown.css">
   <link rel="stylesheet" href="/vendor/chessground/chessground.cburnett.css">
+  <link rel="preload" href="/vendor/fonts/source-sans-3-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/vendor/fonts/source-serif-4-latin-opsz-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css">
+  <script src="/appearance.js"></script>
 </head>
-<body>
+<body class="app">
   <button id="update" hidden title="A new version of the app is downloaded; tap to switch to it">New version: tap to reload</button>
-  <header>
-    <div class="header-row">
-      <h1><a class="brand-home" href="/" aria-label="ExplainMyBlunder home"><img src="/brand.svg" width="30" height="30" alt="" aria-hidden="true">ExplainMyBlunder</a></h1>
-      <div id="header-actions">
-        <div id="mygames-wrap">
-          <button id="sync" class="secondary" aria-expanded="false" title="Your saved reviews">My games ▾</button>
-          <div id="mygames" hidden>
-            <div class="mg-head"><b>Your games</b> <button id="mygames-refresh" hidden class="link-btn" title="Fetch your newest games again">Refresh</button></div>
-            <div id="mygames-list"></div>
-            <div class="mg-foot">
-              <button id="mygames-newest" class="link-btn">Select the 5 newest not yet reviewed</button>
-              <button id="mygames-review" disabled>Review selected</button>
-            </div>
-            <p class="muted mg-note">Your games and reviews are saved on this device only.</p>
-          </div>
-        </div>
-        <div id="settings-wrap">
-          <button id="settings-btn" class="secondary" aria-expanded="false" title="Settings">⚙ Settings</button>
-          <div id="settings" hidden>
-            <section id="game-accounts" class="set-sec" hidden>
-              <h3>Your game accounts</h3>
-              <button id="edit-accounts" disabled class="link-btn">Edit Lichess / chess.com usernames</button>
-            </section>
-            <section class="set-sec">
-              <h3>Reviews</h3>
-              <label class="acc-row"><input type="checkbox" id="show-mistakes" checked> Show mistakes</label>
-              <label class="acc-row"><input type="checkbox" id="show-highlights" checked> Show material highlights</label>
-              <label class="acc-row" id="inaccuracies-label"><input type="checkbox" id="inaccuracies">
-                <span>Also explain inaccuracies (?!) <span class="muted">Reviews take longer.</span></span></label>
-
-            </section>
-            <section class="set-sec" id="plan-wrap" hidden>
-              <h3>Account and plan</h3>
-              <div id="plan">
-                <div id="plan-out">
-                  <p class="muted acc-help" id="plan-signin-help">Sign in for the coach. No password: we email you a code. Your reviews stay on this device.</p>
-                  <label class="acc-row" id="plan-email-row">Email <input id="plan-email" type="email" autocomplete="email" spellcheck="false"></label>
-                  <div class="acc-actions"><button id="plan-send">Send me a code</button></div>
-                  <label class="acc-row" id="plan-code-row" hidden>Code <input id="plan-code" inputmode="numeric" autocomplete="one-time-code"></label>
-                  <div class="acc-actions" id="plan-code-actions" hidden><button id="plan-enter">Sign in</button></div>
-                  <p class="muted acc-help">On iPhone, sign in inside the installed app: it and Safari keep separate sign-ins.</p>
-                </div>
-                <div id="plan-in" hidden>
-                  <p id="plan-who"></p>
-                  <p id="plan-usage" class="muted acc-help"></p>
-                  <div class="acc-actions" id="plan-buy"><button id="plan-monthly">Subscribe monthly</button> <button id="plan-annual" class="secondary">Annual</button></div>
-                  <div class="acc-actions" id="plan-manage-row" hidden><button id="plan-manage" class="secondary">Manage subscription</button></div>
-                  <div class="acc-actions"><button id="plan-signout" class="secondary">Sign out</button> <button id="plan-delete" class="secondary">Delete my account</button></div>
-                </div>
-                <p id="plan-status" class="muted acc-help" role="status"></p>
-              </div>
-            </section>
-            <section class="set-sec">
-              <h3>About</h3>
-              <p><a href="/examples/">Try the app with an example game</a></p>
-              <p class="muted acc-help">ExplainMyBlunder <a id="about-source" target="_blank" rel="noopener"><span id="about-version"></span></a>.</p>
-              <p id="paid-analytics-notice" class="muted acc-help" hidden>On this hosted site, we count uses of “Explain this with AI” and coach chat. These counts do not include your game, move, question, or account details.</p>
-              <p class="set-links"><a id="about-star" target="_blank" rel="noopener" hidden>★ Star it on GitHub</a></p>
-            </section>
-            <div class="acc-actions"><button id="settings-done">Done</button></div>
-          </div>
-        </div>
-      </div>
-    </div>
-    <p class="example-entry"><a href="/examples/">Try an example game →</a><span class="muted">See how it works. No account or upload needed.</span></p>
-    <p id="lookup-note" class="muted" role="status"><span id="lookup-message">Checking online services. Try an example or paste a PGN.</span>
-      <button id="reload-config" class="link-btn reload-services">Reload</button></p>
-    <details id="account-setup" open hidden>
-      <summary><span id="accounts-title">Review your games</span><span class="accounts-summary muted">Lichess or chess.com · no password needed</span></summary>
-      <div class="account-content">
-        <p class="account-intro"><strong>Enter one username, or both.</strong> <span class="muted">Choose a recent game and we’ll show where it went wrong.</span></p>
-        <form id="account-form">
-          <div class="account-fields">
-              <label class="acc-row"><span class="site-tag lichess">Lichess</span>
-                <input id="user" disabled placeholder="Lichess username" spellcheck="false" autocomplete="off"></label>
-              <label class="acc-row"><span class="site-tag chesscom">chess.com</span>
-                <input id="user-cc" disabled placeholder="chess.com username" spellcheck="false" autocomplete="off"></label>
-            <button id="find-games" type="submit" disabled>Find my games</button>
-          </div>
-          <p id="account-status" class="muted" role="status" aria-live="polite"></p>
-        </form>
-        <div id="auto-review-option" hidden>
-              <label class="acc-row" id="autosync-label" title="When the app opens: review your newest game on each site, unless it is already reviewed">
-                <input type="checkbox" id="autosync" disabled> Automatically review my newest game when the app opens</label>
-          <p class="muted auto-help">Optional. Turning this on also reviews your newest game now.</p>
-        </div>
-      </div>
-    </details>
-    <details id="paste-game" open>
-      <summary><span>Paste a PGN or FEN</span><span class="muted" hidden>link, PGN or FEN</span></summary>
-    <div id="loader">
-      <textarea id="input" spellcheck="false" placeholder="Paste a PGN to review a game, or a FEN to explore a position."></textarea>
-      <div class="loader-buttons">
+  <header id="top">
+    <a class="brand-home" href="/" aria-label="ExplainMyBlunder home"><svg aria-hidden="true" width="28" height="28" viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="m14 9 9 8 9-12 9 12 9-8-5 19-5 5 3 13 10 10v4H11v-4l10-10 3-13-5-5Z" stroke="var(--accent)" stroke-width="3"/><circle cx="32" cy="30" r="7" fill="currentColor"/><path d="M28 37h8l2 10 7 7v5H19v-5l7-7Z" fill="currentColor"/></svg>ExplainMyBlunder</a>
+    <!-- In the header on wide screens, at the top of the Games tab otherwise (placeControls in app.js). -->
+    <div id="open-game">
+      <select id="source" aria-label="Where your game is">
+        <option value="lichess">Lichess</option>
+        <option value="chesscom">chess.com</option>
+        <option value="paste">Paste a game</option>
+      </select>
+      <form id="account-form">
+        <input id="user" disabled aria-label="Lichess username" placeholder="Lichess username" spellcheck="false" autocomplete="off" autocapitalize="off">
+        <input id="user-cc" hidden disabled aria-label="chess.com username" placeholder="chess.com username" spellcheck="false" autocomplete="off" autocapitalize="off">
+        <button id="find-games" type="submit" disabled>Find games</button>
+      </form>
+      <div id="loader" hidden>
+        <div id="input-box"><textarea id="input" rows="1" spellcheck="false" aria-label="Game to paste" placeholder="PGN or FEN"></textarea></div>
         <button id="review" title="A game: find and explain its blunders. A position: show it on the board">Review</button>
-        <button id="load" class="link-btn" title="Show the pasted game on the board without reviewing it">or just show it</button>
+        <button id="load" class="quiet" title="Show the pasted game on the board without reviewing it">Just show it</button>
       </div>
     </div>
-    </details>
-    <div id="review-status">
-        <span id="progress-wrap"><span id="progress-bar" class="pbar" hidden><span class="pbar-fill"></span></span><span id="progress" class="muted"></span></span>
-        <span id="error" role="alert"></span>
+    <div id="status">
+      <p id="lookup-note" role="status"><span id="lookup-message">Checking online services. Try an example or paste a PGN.</span>
+        <button id="reload-config" class="soft reload-services">Reload</button></p>
+      <p id="progress-wrap"><span id="progress-bar" class="pbar" hidden><span class="pbar-fill"></span></span><span id="progress"></span></p>
+      <p id="error" role="alert"></p>
     </div>
+    <nav id="app-nav" aria-label="App">
+      <button id="examples-btn" class="quiet" aria-expanded="false" aria-controls="examples">Examples</button>
+      <button id="look-btn" class="quiet" aria-expanded="false" aria-controls="look">Appearance</button>
+      <button id="settings-btn" class="quiet" aria-expanded="false" aria-controls="settings">Settings</button>
+    </nav>
   </header>
 
-  <section id="example-guide" hidden aria-label="Example walkthrough">
-    <strong id="example-title"></strong>
-    <p id="example-instructions"></p>
-    <span class="muted">Public game · one explained moment · your saved games are unchanged.</span>
-    <a href="/examples/">Other examples</a> · <a href="/">Review your game</a>
+  <section id="examples" class="popover" aria-label="Example games" hidden>
+    <h2>Example games</h2>
+    <a href="/?example=the-undefended-pawn">The undefended pawn <span>Anderssen, Dufresne 1852</span></a>
+    <a href="/?example=the-queen-is-not-free">The queen is not free <span>Legall, Saint Brie 1750</span></a>
+    <a href="/?example=missed-winning-chance">Missed winning chance <span>Lasker, Thomas 1912</span></a>
+    <a href="/examples/">How each example works</a>
   </section>
+
+  <section id="look" class="popover" aria-label="Appearance" hidden>
+    <h3>Theme</h3>
+    <div class="choices" data-choices="theme"></div>
+    <h3>Accent</h3>
+    <div class="choices" data-choices="accent"></div>
+    <h3>Board</h3>
+    <div class="choices" data-choices="board"></div>
+    <button id="look-reset">Reset to default</button>
+  </section>
+
+  <section id="settings" class="popover" aria-label="Settings" hidden>
+    <section id="settings-reviews">
+      <h3>Reviews</h3>
+      <label class="check"><input type="checkbox" id="show-mistakes" checked> Show mistakes</label>
+      <label class="check"><input type="checkbox" id="show-highlights" checked> Show material highlights</label>
+      <label class="check" id="inaccuracies-label"><input type="checkbox" id="inaccuracies">
+        <span>Also explain inaccuracies (?!) <span class="muted">Reviews take longer.</span></span></label>
+      <div id="auto-review-option" hidden>
+        <label class="check" id="autosync-label" title="When the app opens: review your newest game on each site, unless it is already reviewed">
+          <input type="checkbox" id="autosync" disabled> <span>Review my newest game when the app opens <span class="muted">Turning this on also reviews it now.</span></span></label>
+      </div>
+    </section>
+    <section id="game-accounts" hidden>
+      <h3>Your game accounts</h3>
+      <label class="field">Lichess <input id="set-user" placeholder="Username" spellcheck="false" autocomplete="off" autocapitalize="off"></label>
+      <label class="field">chess.com <input id="set-user-cc" placeholder="Username" spellcheck="false" autocomplete="off" autocapitalize="off"></label>
+      <div class="acc-actions"><button id="save-accounts">Save usernames</button></div>
+    </section>
+    <section id="plan-wrap" hidden>
+      <h3>Account and plan</h3>
+      <div id="plan">
+        <div id="plan-out">
+          <p class="muted" id="plan-signin-help">Sign in for the coach. No password: we email you a code. Your reviews stay on this device.</p>
+          <label class="field" id="plan-email-row">Email <input id="plan-email" type="email" autocomplete="email" spellcheck="false"></label>
+          <div class="acc-actions"><button id="plan-send">Send me a code</button></div>
+          <label class="field" id="plan-code-row" hidden>Code <input id="plan-code" inputmode="numeric" autocomplete="one-time-code"></label>
+          <div class="acc-actions" id="plan-code-actions" hidden><button id="plan-enter">Sign in</button></div>
+          <p class="muted">On iPhone, sign in inside the installed app: it and Safari keep separate sign-ins.</p>
+        </div>
+        <div id="plan-in" hidden>
+          <p id="plan-who"></p>
+          <p id="plan-usage" class="muted"></p>
+          <div class="acc-actions" id="plan-buy"><button id="plan-monthly">Subscribe monthly</button> <button id="plan-annual">Annual</button></div>
+          <div class="acc-actions" id="plan-manage-row" hidden><button id="plan-manage">Manage subscription</button></div>
+          <div class="acc-actions"><button id="plan-signout">Sign out</button> <button id="plan-delete">Delete my account</button></div>
+        </div>
+        <p id="plan-status" class="muted" role="status"></p>
+      </div>
+    </section>
+    <section>
+      <h3>Using the board</h3>
+      <p class="muted">Drag pieces at any time to try your own moves. With “Explain moves I try” on, your move is explained and compared with the best one.</p>
+      <p class="muted">Use ← and → to step through the moves, Home and End to jump to the start or end. Click a move in a variation to follow it; “Back to the game” returns.</p>
+    </section>
+    <section>
+      <h3>About</h3>
+      <p class="muted">Your games and reviews are saved on this device only.</p>
+      <p class="muted">ExplainMyBlunder <a id="about-source" target="_blank" rel="noopener"><span id="about-version"></span></a>.</p>
+      <p id="paid-analytics-notice" class="muted" hidden>On this hosted site, we count uses of “Explain with AI” and coach chat. These counts do not include your game, move, question, or account details.</p>
+      <p id="support" class="muted" hidden>Like it? <a id="support-star" href="#" target="_blank" rel="noopener" hidden>Give it a star on GitHub</a></p>
+    </section>
+    <button id="settings-done">Done</button>
+  </section>
+
   <main>
-    <div id="evalbar" title="Stockfish evaluation"><div id="evalfill"></div><span id="evaltext"></span></div>
+    <div id="side">
+      <section id="games" aria-labelledby="games-title">
+        <div class="head">
+          <h2 id="games-title">Your games</h2>
+          <button id="mygames-newest" class="soft" hidden title="Select the 5 newest games you have not reviewed yet">Pick 5</button>
+          <button id="mygames-refresh" class="soft icon" hidden aria-label="Refresh your games" title="Fetch your newest games again"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 9a6 6 0 1 1-1.8-4.3L15 6.5M15 2.5v4h-4"/></svg></button>
+        </div>
+        <p id="account-status" class="muted" role="status" aria-live="polite"></p>
+        <div id="mygames-list"></div>
+        <button id="mygames-review" disabled>Review selected</button>
+      </section>
+      <section id="moves-panel" aria-labelledby="moves-title">
+        <div class="head">
+          <h2 id="moves-title">Moves</h2>
+          <button id="next-mistake" class="soft" hidden title="Go to the next mistake">Mistake</button>
+          <button id="to-mate" class="soft" hidden title="Go to the mating move">Mate</button>
+        </div>
+        <div id="moves"></div>
+      </section>
+    </div>
+
     <div id="board-col">
-      <div class="player" id="player-top"></div>
-      <div id="context"></div>
-      <div id="board-wrap">
-        <div id="board"></div>
-        <div id="compare" hidden>
-          <figure><div id="cmpA" class="mini"></div><figcaption id="cmpAcap"></figcaption></figure>
-          <figure><div id="cmpB" class="mini"></div><figcaption id="cmpBcap"></figcaption></figure>
+      <div id="stage">
+        <div id="evalbar" title="Stockfish evaluation"><div id="evalfill"></div></div>
+        <div id="board-wrap">
+          <div id="board"></div>
+          <div id="compare" hidden>
+            <figure><figcaption id="cmpAcap"></figcaption><div id="cmpA" class="mini"></div></figure>
+            <figure><figcaption id="cmpBcap"></figcaption><div id="cmpB" class="mini"></div></figure>
+          </div>
         </div>
       </div>
-      <div class="player" id="player-bottom"></div>
-      <!-- right under the board, above the caption and the strip, so the buttons never move when they grow -->
+      <!-- right under the board, above the caption, so the buttons never move when it grows -->
       <div id="nav">
-        <button data-nav="start" title="First move (Home)">⏮</button>
-        <button data-nav="prev" title="Previous move (←)">◀</button>
-        <button data-nav="next" title="Next move (→)">▶</button>
-        <button data-nav="end" title="Last move (End)">⏭</button>
-        <button id="to-game" class="secondary" hidden title="Leave the variation and return to the game">↩ Back to the game</button>
-        <label id="whatif-label" title="Explain every move you drag on the board"><input type="checkbox" id="whatif" checked> Explain moves I try</label>
+        <button data-nav="start" aria-label="First move" title="First move (Home)"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3v12M14 3 8 9l6 6"/></svg></button>
+        <button data-nav="prev" aria-label="Previous move" title="Previous move (←)"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 3 5 9l6 6"/></svg></button>
+        <button data-nav="next" aria-label="Next move" title="Next move (→)"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 3 6 6-6 6"/></svg></button>
+        <button data-nav="end" aria-label="Last move" title="Last move (End)"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3v12M4 3l6 6-6 6"/></svg></button>
+        <button id="flip" aria-label="Flip the board" title="Flip the board"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v12M3 6l3-3 3 3M12 15V3M9 12l3 3 3-3"/></svg><span>Flip</span></button>
+        <button id="to-game" class="soft" hidden aria-label="Back to the game" title="Leave the variation and return to the game">Back<span> to the game</span></button>
+        <label id="whatif-label" class="check" title="Explain every move you drag on the board"><input type="checkbox" id="whatif" checked> Explain moves I try</label>
       </div>
-      <div id="board-help">
-        <p><b>Try another move.</b> Drag pieces at any time to try your own moves. With “Explain moves I try” on, we’ll explain your move and compare it with the best move.</p>
-        <p id="review-guide" hidden><b>Explore a mistake.</b> Tap a marked move to see what it allowed and what you could have played. Use ◀ / ▶ to follow the line.</p>
+      <section id="engine" aria-label="Engine">
+        <span id="score">…</span>
+        <div id="pv" title="Click a move to play the engine line up to it"></div>
+        <span id="depth"></span>
+        <span id="engine-name">Stockfish</span>
+      </section>
+      <div id="here">
+        <div id="context"></div>
+        <div id="caption" hidden></div>
       </div>
-      <div id="caption" hidden></div>
-      <div id="strip" aria-label="moves"></div>
-
     </div>
 
     <div id="board-splitter" role="separator" tabindex="0" aria-label="Resize board and explanation"
          aria-orientation="vertical" aria-controls="board-col explanation-col"
          title="Drag to resize · Arrow keys to adjust · Double-click to reset"></div>
+
     <aside id="explanation-col">
-      <nav id="sheet-tabs" aria-label="Review tools">
-        <button data-sheet="explain" class="active">Explanation</button>
-        <button data-sheet="chat">AI coach</button>
-        <button data-sheet="engine" class="phone-tool">Engine</button>
-        <button data-sheet="games" class="phone-tool">Games</button>
-        <button data-sheet="settings" class="phone-tool">Settings</button>
-      </nav>
-      <section id="chat" class="sheet-chat tool-panel" data-tool-panel="chat" aria-labelledby="chat-title">
-        <p id="coach-state" role="status"><span id="coach-message">Checking online services.</span>
-          <button class="link-btn reload-services">Reload</button></p>
-        <h2 id="chat-title" hidden class="coach-title">Ask the AI coach <span id="coach-plus-badge" class="plus-badge" hidden>Plus</span> <span id="chat-count" class="muted"></span></h2>
-        <div id="chat-body" hidden>
-        <label id="coach-selector" hidden>Coach <select id="coach-select" aria-label="Coach backend"></select></label>
-        <div id="chat-plus" class="plus-card" hidden>
-          <p>Ask anything about the position on your board, in plain words: why a move loses, what to play instead, each side's plan. The coach checks every move it mentions with the engine. It is part of the paid plan; everything else in this app stays free.</p>
-          <a id="chat-plus-link" class="plus-link" target="_blank" rel="noopener" hidden>See the coach plan</a>
-          <span id="chat-plus-soon" class="muted">Coming soon.</span>
-          <button id="chat-plus-signin" hidden>Sign in</button>
-        </div>
-        <div id="chat-log"></div>
-        <div id="chat-suggest">
-          <button class="secondary chip">What should I have checked before playing this?</button>
-          <button class="secondary chip">What pattern is this, so I spot it next time?</button>
-          <button class="secondary chip">What is each side's plan here?</button>
-          <button class="secondary chip">How do I play on from here?</button>
-        </div>
-        <div id="chat-row">
-          <textarea id="chat-input" rows="2" placeholder="Ask anything about the board you see (Enter to send, Shift+Enter for a new line)"></textarea>
-          <button id="chat-send">Send</button>
-        </div>
-        <div id="chat-status" class="muted"></div>
-        </div>
+      <div id="game-head">
+        <div class="player" id="player-top"></div>
+        <div class="player" id="player-bottom"></div>
+        <div class="game-line"><span id="game-info"></span><button id="report-btn" class="soft" hidden aria-expanded="false">Game report</button></div>
+      </div>
+      <section id="example-guide" hidden aria-label="Example walkthrough">
+        <strong id="example-title"></strong>
+        <p id="example-instructions"></p>
+        <p class="muted">A public game with one explained moment. Your saved games are unchanged. <a href="/">Review your own game</a></p>
       </section>
-      <section id="explain" class="sheet-explain"></section>
-      <section id="engine" class="sheet-engine">
-        <div class="engine-head">
-          <span id="score">…</span>
-          <span id="depth" class="muted"></span>
-          <span id="engine-name" class="muted">Stockfish</span>
-        </div>
-        <div id="pv" title="Click a move to play the engine line up to it"></div>
-      </section>
-      <section id="games" class="sheet-games"></section>
-      <section id="settings-sheet" class="sheet-settings"></section>
-      <section id="study">
+      <section id="explain" aria-label="Explanation">
+        <div id="explain-body"></div>
         <div id="moments" hidden>
-          <button id="moments-toggle" class="sec-toggle" aria-expanded="true"><span class="chev">▾</span> <span id="moments-title"></span></button>
+          <button id="moments-toggle" aria-expanded="true">Key moments<svg class="chev" aria-hidden="true" width="14" height="14" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 7 5 5 5-5"/></svg></button>
+          <p id="moments-title" class="muted"></p>
           <div id="moments-body"></div>
         </div>
-        <div id="moves"></div>
       </section>
-      <p class="muted help">After loading a game, use ← / → to step through the moves, and Home / End to jump to the start or end. Click a move in a variation to enter it; → then follows that variation, and "Back to the game" returns. Drag pieces at any time to try your own moves. With “Explain moves I try” on, we’ll explain your move and compare it with the best move.</p>
+      <section id="chat" aria-labelledby="chat-title">
+        <h2 id="chat-title">Ask the coach <span id="coach-plus-badge" class="plus-badge" hidden>Plus</span> <span id="chat-count" class="muted"></span></h2>
+        <p id="coach-state" class="muted" role="status"><span id="coach-message">Checking online services.</span>
+          <button class="soft reload-services">Reload</button></p>
+        <div id="chat-body" hidden>
+          <label id="coach-selector" hidden>Coach <select id="coach-select" aria-label="Coach backend"></select></label>
+          <div id="chat-plus" hidden>
+            <p class="muted">Ask about the position on your board in plain words. The coach checks every move it mentions with the engine. It is part of the paid plan; everything else here stays free.</p>
+            <a id="chat-plus-link" class="plus-link" target="_blank" rel="noopener" hidden>See the coach plan</a>
+            <span id="chat-plus-soon">Coming soon.</span>
+            <button id="chat-plus-signin" hidden>Sign in</button>
+          </div>
+          <div id="chat-log"></div>
+          <div id="chat-suggest">
+            <button class="chip">What should I have checked before playing this?</button>
+            <button class="chip">What pattern is this, so I spot it next time?</button>
+            <button class="chip">What is each side's plan here?</button>
+            <button class="chip">How do I play on from here?</button>
+          </div>
+          <div id="chat-row">
+            <textarea id="chat-input" rows="1" aria-label="Your question" placeholder="Your question" title="Enter to ask, Shift+Enter for a new line"></textarea>
+            <button id="chat-send">Ask</button>
+          </div>
+          <div id="chat-status" class="muted"></div>
+        </div>
+      </section>
     </aside>
-  </main>
 
-  <footer id="support" hidden>
-    <span>Like it?</span>
-    <a id="support-star" href="#" target="_blank" rel="noopener" hidden>★ Give us a star on GitHub</a>
-  </footer>
+    <nav id="sheet-tabs" aria-label="Sections">
+      <button data-sheet="explain" class="active">Explain</button>
+      <button data-sheet="moves">Moves</button>
+      <button data-sheet="games">Games</button>
+      <button data-sheet="chat">Coach</button>
+    </nav>
+  </main>
 
   <script type="module" src="/app.js"></script>
 </body>

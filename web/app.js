@@ -31,7 +31,7 @@ const chipFor = (m, card) => (card ? `<span class="kind kind-${kindOf(card)}${mi
 const kindLabel = (card, kind) => {
   const k = kind || kindOf(card);
   const nature = k !== 'best' && natureOf(card);
-  return KIND[mineOf(card) ? 'mine' : 'theirs'][k] + (nature ? ` · ${nature}` : '');
+  return KIND[mineOf(card) ? 'mine' : 'theirs'][k] + (nature ? ` (${nature})` : '');
 };
 
 const BRUSHES = {
@@ -132,32 +132,29 @@ async function connectServices(onPc, native, localAvailable, params) {
   lookupEnabled = onPc || tier === 'production';
   servicesReady = lookupEnabled || tier === 'test';
   $('paid-analytics-notice').hidden = !paidAnalyticsEnabled();
-  $('account-setup').hidden = $('game-accounts').hidden = $('mygames-refresh').hidden = !lookupEnabled;
-  for (const id of ['user','user-cc','autosync','edit-accounts','find-games']) $(id).disabled = !lookupEnabled;
+  $('game-accounts').hidden = $('mygames-refresh').hidden = !lookupEnabled;
+  for (const id of ['user','user-cc','autosync','find-games']) $(id).disabled = !lookupEnabled;
+  for (const option of $('source').options) option.disabled = option.value !== 'paste' && !lookupEnabled;
   $('lookup-note').hidden = lookupEnabled;
   $('reload-config').hidden = servicesReady;
   if (lookupEnabled) {
-    $('sync').title = 'Your recent games and saved reviews';
-    $('paste-game').querySelector('summary span').textContent = 'Or, you can also paste a game';
-    $('paste-game').querySelector('summary .muted').hidden = false;
-    $('input').placeholder = 'Paste a game link (Lichess or chess.com) or a PGN, and press Review to find and explain the blunders. A position (FEN) opens to explore.';
-    if (!$('input').value && !$('paste-game').contains(document.activeElement)) $('paste-game').open = false;
+    $('input').placeholder = 'Game link, PGN or FEN';
   } else {
+    pickSource('paste');
     lookupNote = servicesReady ? 'Online game lookup is unavailable on staging. Try an example or paste a PGN.'
       : 'Online services are unavailable. Try an example or paste a PGN.';
     $('lookup-message').textContent = lookupNote;
     $('coach-message').textContent = 'The online coach is unavailable.';
   }
   $('coach-state').hidden = servicesReady;
-  $('chat-body').hidden = $('chat-title').hidden = !servicesReady;
+  $('chat-body').hidden = !servicesReady;
   for (const button of document.querySelectorAll('.ai-btn')) button.hidden = !servicesReady;
   if (!onPc) {
     renderMyGames();
     if (servicesReady) showVersion();
     if (lookupEnabled) {
       if ($('autosync').checked && ($('user').value.trim() || $('user-cc').value.trim()) && navigator.onLine) startSync();
-      const gamesVisible = phone.matches ? document.body.dataset.sheet === 'games' : !$('mygames').hidden;
-      if (!state.review || gamesVisible) refreshLichessGames();
+      if (!state.review || gamesVisible()) refreshLichessGames();
     }
   }
   if (configuredCoach()) {
@@ -337,7 +334,6 @@ function setGame(records, headers, review = null, example = null) {
   }
   state.headers = headers || {};
   state.review = review;
-  $('review-guide').hidden = !review;
   state.you = review?.you || sideOf(state.headers, $('user').value.trim());
   state.flipped = false; // a new game starts with your side at the bottom
   state.compare = null;
@@ -379,8 +375,6 @@ async function openExample(slug) {
   setGame(review.records, review.headers, review, example);
   $('example-title').textContent = example.title;
   $('example-instructions').textContent = example.guide;
-  $('account-setup').open = false;
-  $('paste-game').open = false;
   show(mainline()[example.ply]);
 }
 
@@ -457,7 +451,6 @@ async function mergeCards(id) {
 function refreshAnnotations(main) {
   markHighlights(main, state.review);
   if (!state.compare) renderContext();
-  renderStrip();
   renderMoments();
   renderMoves();
   renderExplain();
@@ -510,7 +503,7 @@ async function saveSettings(changes) {
   } catch (e) { showError(e.message); return null; }
 }
 
-// The bar under the buttons: a fraction 0..1 (null hides the bar) and what is being waited for.
+// The bar in the header: a fraction 0..1 (null hides the bar) and what is being waited for.
 function setProgress(text, fraction = null) {
   $('progress').textContent = text || '';
   const bar = $('progress-bar');
@@ -562,32 +555,60 @@ async function startSync() {
 
 // Which site a game is from: the core gives it; older lists fall back to the id.
 const siteOf = (r) => r.site || (String(r.id).startsWith('chesscom-') ? 'chess.com' : 'Lichess');
-const siteClass = (site) => (site === 'chess.com' ? 'chesscom' : site === 'Lichess' ? 'lichess' : 'pasted');
 
-// Settings: one panel (a desktop popup or the Settings tab on a phone).
-let namesWhenOpened = '';
-function toggleSettings(open = $('settings').hidden) {
-  if (phone.matches) {
-    if (open) setSheet('settings');
-    return;
+// The header's popovers: one open at a time, closed by a click outside or Escape.
+const POPOVERS = { examples: 'examples-btn', look: 'look-btn', settings: 'settings-btn' };
+function togglePopover(name, open = $(name).hidden) {
+  for (const [id, button] of Object.entries(POPOVERS)) {
+    const show = id === name && open;
+    $(id).hidden = !show;
+    $(button).setAttribute('aria-expanded', String(show));
   }
-  const names = `${$('user').value.trim()}|${$('user-cc').value.trim()}`;
-  if (open) namesWhenOpened = names;
-  $('settings').hidden = !open;
-  $('settings-btn').setAttribute('aria-expanded', String(open));
-  if (open && !$('user').value && !$('user-cc').value) $('user').focus();
-  // a username was just added or changed: show the games to pick from
-  if (!open && names !== namesWhenOpened && ($('user').value.trim() || $('user-cc').value.trim())) toggleMyGames(true);
+}
+for (const [id, button] of Object.entries(POPOVERS)) {
+  if (id !== 'settings') $(button).onclick = () => togglePopover(id);
+}
+document.addEventListener('pointerdown', (e) => {
+  for (const [id, button] of Object.entries(POPOVERS)) {
+    if (!$(id).hidden && !$(id).contains(e.target) && !$(button).contains(e.target)) togglePopover(id, false);
+  }
+  // On wide screens the game report opens over the page, like a popover.
+  if (!compact.matches && document.body.dataset.sheet === 'report' &&
+      !$('game-report')?.contains(e.target) && !$('report-btn').contains(e.target)) setSheet('explain');
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  const open = Object.keys(POPOVERS).find((id) => !$(id).hidden);
+  if (open) { togglePopover(open, false); $(POPOVERS[open]).focus(); }
+  else if (!compact.matches && document.body.dataset.sheet === 'report') { setSheet('explain'); $('report-btn').focus(); }
+});
+
+function toggleSettings(open = $('settings').hidden) {
+  if (open) for (const id of ['user', 'user-cc']) $(`set-${id}`).value = $(id).value;
+  togglePopover('settings', open);
 }
 
-// The one games list (My games; on a phone the Games tab).
+// The field beside "Lichess / chess.com / Paste a game". Both usernames stay saved, whichever shows.
+function pickSource(value) {
+  $('source').value = value;
+  $('user').hidden = value !== 'lichess';
+  $('user-cc').hidden = value !== 'chesscom';
+  $('account-form').hidden = value === 'paste';
+  $('loader').hidden = value !== 'paste';
+}
+$('source').onchange = (e) => {
+  pickSource(e.target.value);
+  $({ lichess: 'user', chesscom: 'user-cc', paste: 'input' }[e.target.value]).focus();
+};
+
+// The one games list (beside the board; on narrow screens the Games tab).
 function renderGameList() {
   renderMyGames();
 }
 
 async function init() {
   setSheet('explain');
-  placeLoader();
+  placeControls();
   await chooseBackend();
   let cfg = { lichess_user: null, auto_sync: false };
   try { cfg = await api('/api/settings', lookupEnabled ? {} : { skipSync:true }); } catch (e) { /* older server: no settings */ }
@@ -595,8 +616,7 @@ async function init() {
   $('user').value = cfg.lichess_user || localStorage.getItem('user') || '';
   $('user-cc').value = cfg.chesscom_user || localStorage.getItem('userCc') || '';
   const hasAccounts = !!($('user').value.trim() || $('user-cc').value.trim());
-  $('account-setup').open = !hasAccounts;
-  $('accounts-title').textContent = hasAccounts ? 'Your game accounts' : 'Review your games';
+  if ($('source').value !== 'paste') pickSource($('user-cc').value.trim() && !$('user').value.trim() ? 'chesscom' : 'lichess');
   $('auto-review-option').hidden = !hasAccounts;
   $('find-games').disabled = !lookupEnabled;
   $('autosync').checked = !!cfg.auto_sync;
@@ -675,7 +695,7 @@ function watchReview(job) {
 
 // Your recent Lichess and chess.com games (phone), fetched when you have a username.
 let submission = 0;
-const gamesVisible = () => phone.matches ? document.body.dataset.sheet === 'games' : !$('mygames').hidden;
+const gamesVisible = () => !compact.matches || document.body.dataset.sheet === 'games';
 const emptyList = (accounts, version) => ({ accounts, version, games: [], errors: [], loaded: false, offline: false });
 let recent = emptyList([null, null], 0);
 
@@ -694,7 +714,7 @@ function useRecentAccounts(cfg) {
   if (clean) inputs.forEach((e, i) => { e.value = accounts[i] || ''; });
   recent = emptyList(accounts, version);
   picked.clear();
-  $('account-status').textContent = lookupEnabled && savedNames() ? 'Saved accounts: ' + savedNames() : '';
+  $('account-status').textContent = '';
   renderMyGames();
   return true;
 }
@@ -780,7 +800,6 @@ function show(node) {
   renderContext();
   renderCaption();
   renderMoves();
-  renderStrip();
   renderExplain();
   $('to-game').hidden = !isVariation(node);
   requestAnalysis(rec.fen);
@@ -839,41 +858,61 @@ function tagSvg(text, color, row = 0) {
   const w = Math.min(98, 12 + t.length * 9.5);
   const y = 1 + row * 27;
   return `<g><rect x="1" y="${y}" rx="7" width="${w}" height="24" fill="${color}" opacity="0.95"/>` +
-    `<text x="7" y="${y + 18}" font-size="17" font-family="Segoe UI, sans-serif" font-weight="700" fill="#fff">${t}</text></g>`;
+    `<text x="7" y="${y + 18}" font-size="17" font-family="Source Sans 3, sans-serif" font-weight="600" fill="#fff">${t}</text></g>`;
 }
 
+// The two names beside the board, in the order they sit at it, and what game this is.
 function renderPlayers() {
   const rec = state.node.rec;
   const mat = materialOf(rec);
   const h = state.headers;
-  const bar = (color, isBottom) => {
+  const bar = (color) => {
     const name = h[color === 'white' ? 'White' : 'Black'];
     const elo = h[color === 'white' ? 'WhiteElo' : 'BlackElo'];
     const lead = mat[color] - mat[other(color)];
-    return `<span class="dot ${color}" title="${color}"></span>` +
-      `<b>${escapeHtml(name && name !== '?' ? name : color === 'white' ? 'White' : 'Black')}</b>` +
-      (elo && elo !== '?' ? ` <span class="muted">${escapeHtml(elo)}</span>` : '') +
-      (state.you === color ? ' <span class="you">you</span>' : '') +
-      (rec.turn === color && !rec.outcome ? ' <span class="to-move">to move</span>' : '') +
-      (lead > 0 ? ` <span class="lead" title="material lead">+${lead}</span>` : '') +
-      (isBottom ? '<button id="flip" class="secondary flip" title="Flip the board">⇅ Flip board</button>' : '');
+    const notes = [
+      elo && elo !== '?' ? `<span>${escapeHtml(elo)}</span>` : '',
+      state.you === color ? '<span class="you">you</span>' : '',
+      rec.turn === color && !rec.outcome ? '<span class="to-move">to move</span>' : '',
+      lead > 0 ? `<span class="lead" title="material lead">+${lead}</span>` : '',
+    ].filter(Boolean).join(' ');
+    return `<b>${escapeHtml(name && name !== '?' ? name : color === 'white' ? 'White' : 'Black')}</b> ` +
+      `<span class="notes"><span class="dot ${color}" title="${color}"></span>${notes}</span>`;
   };
   const bottom = orientation();
-  $('player-bottom').innerHTML = bar(bottom, true);
-  $('player-top').innerHTML = bar(other(bottom), false);
-  $('flip').onclick = flip;
+  $('player-bottom').innerHTML = bar(bottom);
+  $('player-top').innerHTML = bar(other(bottom));
+  $('game-info').textContent = gameInfo(h);
+}
+
+// "21 June 1851" from a PGN date; only the year when the day is unknown (or 1 January, which old games use for that).
+function gameDate(text) {
+  const [year, month, day] = String(text || '').split(/[ T]/)[0].split('.');
+  if (!/^\d{4}$/.test(year)) return '';
+  if (!/^\d\d$/.test(month) || !/^\d\d$/.test(day) || `${month}.${day}` === '01.01') return year;
+  return new Date(Date.UTC(year, month - 1, day)).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+}
+
+// "The Evergreen Game, Berlin 1852, White won", from whichever headers the game has.
+function gameInfo(h) {
+  const known = (x) => (x && !/^[?.\s-]*$/.test(x) && !/^https?:/.test(x) ? x : '');
+  const date = gameDate(h.Date || h.UTCDate);
+  const site = known(h.Site);
+  const place = site && site !== h.Event && !/lichess|chess\.com/i.test(site) ? site : '';
+  const result = { '1-0': 'White won', '0-1': 'Black won', '1/2-1/2': 'Draw' }[h.Result] || '';
+  return [known(h.Event), [place, date].filter(Boolean).join(' '), result].filter(Boolean).join(', ');
 }
 
 function lineTitle(node) {
   const owner = cardOwnerOf(node);
-  if (node.kind === 'after' && owner) return `Variation · best play after ${mineOf(owner.card) ? 'your' : 'their'} move ${moveLabel(owner.rec, true)}${owner.rec.san}`;
-  if (node.kind === 'best' && owner?.bestLine) return `Variation · better was ${moveLabel(owner.bestLine.rec, true)}${owner.bestLine.rec.san}`;
+  if (node.kind === 'after' && owner) return `Best play after ${mineOf(owner.card) ? 'your' : 'their'} move ${moveLabel(owner.rec, true)}${owner.rec.san}`;
+  if (node.kind === 'best' && owner?.bestLine) return `Better was ${moveLabel(owner.bestLine.rec, true)}${owner.bestLine.rec.san}`;
   if (node.kind === 'pass') {
     const first = firstOfLine(node);
     const who = first.rec.turn === (state.you || 'white') ? 'they skip their move' : 'you skip your move';
     return `Imagine ${who}: what the threat is`;
   }
-  return 'Your own move';
+  return 'Your own moves';
 }
 
 function renderContext() {
@@ -884,7 +923,7 @@ function renderContext() {
     const m = visibleMoment(node);
     const where = node === state.root ? 'start position' : `after ${moveLabel(node.rec, true)}${node.rec.san}`;
     el.className = 'ctx-game';
-    el.innerHTML = `<b>Game</b> · ${escapeHtml(where)}`;
+    el.innerHTML = `<b>Game</b>, ${escapeHtml(where)}`;
     if (m) el.insertAdjacentHTML('beforeend', ` <span class="j-${m.judgement}">${GLYPH[m.judgement]} ${JUDGE[m.judgement]}</span>`);
     else if (node.highlight) el.insertAdjacentHTML('beforeend', ` <span class="${moveNoteClass(node.highlight)}">${moveNoteLabel(node.highlight)}</span>`);
     return;
@@ -893,7 +932,7 @@ function renderContext() {
   el.className = `ctx-var ctx-${node.kind}`;
   el.innerHTML = `<b>${escapeHtml(lineTitle(node))}</b>` +
     (delta !== undefined && !(node.kind === 'pass' && delta === 0)
-      ? ` · material for ${mineOf(cardOwnerOf(node)?.card) ? 'you' : 'them'} <span class="${delta < 0 ? 'neg' : delta > 0 ? 'pos' : ''}">${delta > 0 ? '+' : ''}${delta}</span> ${node.kind === 'pass' ? 'if the threat lands' : 'since before the move'}`
+      ? ` <span class="muted">Material for ${mineOf(cardOwnerOf(node)?.card) ? 'you' : 'them'} <span class="${delta < 0 ? 'neg' : delta > 0 ? 'pos' : ''}">${signed(delta)}</span> ${node.kind === 'pass' ? 'if the threat lands' : 'since before the move'}</span>`
       : '');
 }
 
@@ -921,9 +960,20 @@ function renderCaption() {
   }
   cap.hidden = !html;
   cap.innerHTML = html;
+  // On a judged or highlighted game move the explanation beside the board already says this.
+  cap.classList.toggle('repeats', !['after', 'best', 'pass'].includes(node.kind));
 }
 
-// ---------- the move list (Lichess style) ----------
+// ---------- the move list ----------
+
+const signed = (x) => (x > 0 ? '+' : x < 0 ? '−' : '') + Math.abs(x);
+const PIECE = { K: 'king', Q: 'queen', R: 'rook', B: 'bishop', N: 'knight' };
+// A move in figurine notation: the piece's letter stays in the text, under its picture.
+function sanHtml(rec) {
+  const role = PIECE[rec.san[0]];
+  if (!role) return escapeHtml(rec.san);
+  return `<span class="fig cg-wrap"><piece class="${role} ${other(rec.turn)}"></piece>${rec.san[0]}</span>${escapeHtml(rec.san.slice(1))}`;
+}
 
 function moveSpan(node, opts = {}) {
   const el = document.createElement('span');
@@ -933,7 +983,8 @@ function moveSpan(node, opts = {}) {
     L && node.k > L.end ? 'extra' : '', L && node.k === L.cashed ? (node.kind === 'best' ? 'gain' : 'loss') : '',
     node.kind === 'user' ? 'user' : ''].filter(Boolean).join(' ');
   const isPass = node.rec.san === '(pass)';
-  el.textContent = (opts.number && !isPass ? moveLabel(node.rec, opts.forceNumber) : '') + node.rec.san + (m ? GLYPH[m.judgement] || '' : '');
+  const number = opts.number && !isPass ? moveLabel(node.rec, opts.forceNumber) : '';
+  el.innerHTML = (number ? `<span class="n">${number}</span>` : '') + (isPass ? '(pass)' : sanHtml(node.rec)) + (m ? GLYPH[m.judgement] || '' : '');
   if (isPass) el.classList.add('pass');
   if (node.rec.caption) el.title = node.rec.caption;
   if (node.highlight) el.classList.add(...moveNoteClass(node.highlight).split(' '));
@@ -946,127 +997,156 @@ function renderInline(start) {
   const line = document.createElement('span');
   line.className = 'inline';
   let first = true;
-  for (let n = start; n; n = n.children[0]) {
-    line.appendChild(moveSpan(n, { number: true, forceNumber: first }));
+  for (let n = start, next; n; n = next) {
+    // The lines of a try you asked to explain live in its explanation; here only your own moves go on.
+    next = n.kind === 'user' && n.card ? n.children.find((c) => c.kind === 'user') : n.children[0];
+    line.append(moveSpan(n, { number: true, forceNumber: first }), ' ');
+    // Material has settled: the rest of the line shows once you follow it there.
     if (n.line && n.k === n.line.end && n.children.length) {
-      line.insertAdjacentHTML('beforeend', '<span class="settle" title="material stops changing here">|</span>');
+      const on = document.createElement('button');
+      on.className = 'settle';
+      on.textContent = '…';
+      on.title = 'The line has settled here. Continue it';
+      on.onclick = () => show(n.children[0]);
+      line.append(on);
     }
+    if (n === state.node && n.line && n.k >= n.line.end) line.classList.add('on');
     first = false;
-    for (const alt of n.children.slice(1)) { // your own tries inside a variation
-      if (alt.kind !== 'user') continue;
+    for (const alt of n.children) { // your own tries inside a variation
+      if (alt.kind !== 'user' || alt === next) continue;
       const sub = document.createElement('div');
       sub.className = 'subvar';
       sub.appendChild(renderInline(alt));
       line.appendChild(sub);
     }
-    if (n.card && n.kind === 'user') { // a try you asked to explain: its lines live in its comment
-      line.appendChild(commentFor(n));
-      break;
-    }
   }
   return line;
 }
 
+// ---------- the explanation of one move ----------
+
+// The move as a heading: "11… b5?". It leads back to that move from inside a variation.
+function moveTitle(node) {
+  const m = visibleMoment(node);
+  const title = document.createElement('h2');
+  title.className = 'move-title';
+  const go = document.createElement('button');
+  go.onclick = () => show(node);
+  go.innerHTML = escapeHtml(moveLabel(node.rec, true) + node.rec.san) +
+    (m?.judgement ? `<span class="j-${m.judgement}">${GLYPH[m.judgement]}</span>` : '');
+  title.classList.toggle('long', go.textContent.length > 9);
+  title.appendChild(go);
+  return title;
+}
+
 function commentFor(node) {
-  const m = node.moment;
+  const m = node.moment, card = node.card;
   const c = document.createElement('div');
-  c.className = `comment jb-${m.judgement || 'none'}`;
-  if (!node.card) {
-    c.innerHTML = `<b class="j-${m.judgement}">${JUDGE[m.judgement]}.</b> ${escapeHtml(m.bestSan)} was best.` +
-      (m.pending ? ' <span class="muted">The explanation is being worked out; it appears here in a moment.</span>' : '');
+  c.className = 'comment';
+  c.appendChild(moveTitle(node));
+  const para = (cls, html) => {
+    if (html) c.insertAdjacentHTML('beforeend', `<p class="${cls}">${html}</p>`);
+  };
+  const verdict = `<b class="j-${m.judgement}">${JUDGE[m.judgement]}.</b>`;
+  if (!card) {
+    para('c-kind', verdict);
+    para('lead-text', `${escapeHtml(m.bestSan)} was best.`);
+    if (m.pending) para('muted', 'The explanation is being worked out; it appears here in a moment.');
     return c;
   }
-  const r = node.card.reasons || {};
-  const para = (label, text) => (text ? `<p><span class="rlabel">${label}</span> ${rich(text)}</p>` : '');
-  const kind = m.isBest ? 'best' : kindOf(node.card);
-  const mine = mineOf(node.card);
-  const whose = mine ? '' : '<span class="whose">Their move</span> ';
-  const head = m.isBest ? `<b>${escapeHtml(m.san)}</b> is the engine’s top move.`
-    : `${whose}<b class="j-${m.judgement}">${JUDGE[m.judgement]}.</b> <span class="kind kind-${kind}${mine ? '' : ' theirs'}">${kindLabel(node.card, kind)}</span>`;
-  c.innerHTML = `<div class="c-head">${node.kind === 'user' ? '<span class="muted">What if</span> ' : ''}${head}</div>` +
-    `<p>${rich(node.card.summary)}</p>`; // card.llm (who worded it, fact-check counts) stays in the JSON, not on screen
-  const lineRow = (label, start, cls) => {
-    const row = document.createElement('div');
-    row.className = `vline v-${cls}`;
-    row.innerHTML = `<span class="vlabel">${label}</span>`;
-    row.appendChild(renderInline(start));
-    return row;
+  const r = card.reasons || {};
+  const mine = mineOf(card);
+  const kind = m.isBest ? 'best' : kindOf(card);
+  const whatIf = node.kind === 'user' ? 'What if: ' : '';
+  para('c-kind', m.isBest ? `${whatIf}the engine’s top move.`
+    : `${whatIf}${mine ? '' : '<span class="whose">Their move.</span> '}${verdict} ${kindLabel(card, kind)}`);
+  // The lesson first, in one sentence; the engine's wider summary closes the explanation.
+  const lead = kind === 'allowed' ? r.lost : kind === 'missed' ? r.gaveUp : null;
+  para('lead-text', rich(lead || card.summary));
+
+  const row = (cls, label, start, note, text) => {
+    if (!start) return null;
+    const box = document.createElement('div');
+    box.className = `vline v-${cls}`;
+    box.innerHTML = `<div class="vhead"><span class="vlabel">${label}</span><span class="muted">${note || ''}</span></div>`;
+    box.appendChild(renderInline(start));
+    if (text) box.insertAdjacentHTML('beforeend', `<p>${rich(text)}</p>`);
+    return box;
   };
-  const section = (title, text, subs) => {
-    const sec = document.createElement('div');
-    sec.className = 'csec';
-    sec.innerHTML = `<p><span class="rlabel">${title}</span> ${rich(text || '')}</p>`;
-    const ul = document.createElement('div');
-    ul.className = 'subs';
-    for (const s of subs) if (s) ul.appendChild(s);
-    sec.appendChild(ul);
-    return sec;
-  };
-  // The other side of the story, after the lesson; open, and it can still be folded.
-  const folded = (title, parts) => {
-    const d = document.createElement('details');
-    d.className = 'fold';
-    d.open = true;
-    d.innerHTML = `<summary>${title}</summary>`;
-    for (const p of parts) if (p) d.appendChild(p);
-    return d;
-  };
-  const textP = (text) => {
-    if (!text) return null;
-    const p = document.createElement('p');
-    p.innerHTML = rich(text);
-    return p;
-  };
-  const punishTitle = mine ? 'How they take advantage:' : 'How you can take advantage:';
-  const missedTitle = mine ? 'What you missed:' : 'What they missed:';
-  const howTheyPunish = () => section(punishTitle, r.lost || 'With the best replies the mover ends up worse off.', [
-    node.afterLine && lineRow(`After ${mine ? 'your' : 'their'} move, best play:`, node.afterLine, 'after'),
-    node.threatPass && lineRow(mine ? 'Their threat, if you had skipped a move:' : 'Your threat, if they had skipped a move:', node.threatPass, 'pass'),
-  ]);
-  const whatYouMissed = () => section(missedTitle, r.gaveUp, [
-    node.bestLine && lineRow('Better was:', node.bestLine, 'best'),
-    node.ideaPass && lineRow(`Its threat, if ${mine ? 'they' : 'you'} skipped a move:`, node.ideaPass, 'pass'),
-  ]);
-  // Material ends level: the clearest positional differences, feature terms in bold.
-  const inThePosition = () => {
-    if (!r.position) return null;
-    const d = document.createElement('div');
-    d.className = 'csec position';
-    d.innerHTML = `<p><span class="rlabel">In the position:</span> ${rich(r.position)}</p>`;
-    return d;
-  };
-  const addPosition = () => { const p = inThePosition(); if (p) c.appendChild(p); };
-  if (kind === 'allowed') {
-    c.appendChild(howTheyPunish());
-    addPosition();
-    c.appendChild(folded(`Instead: ${escapeHtml(m.bestSan)}`, [node.bestLine && lineRow('Better was:', node.bestLine, 'best'), textP(r.gaveUp)]));
-  } else if (kind === 'missed') {
-    c.appendChild(whatYouMissed());
-    addPosition();
-    c.appendChild(folded(`${mine ? 'Your' : 'Their'} move ${escapeHtml(m.san)}: what happens after it`, [textP(r.lost),
-      node.afterLine && lineRow(`After ${mine ? 'your' : 'their'} move, best play:`, node.afterLine, 'after')]));
-  } else {
-    c.appendChild(section('After your move:', '', [node.afterLine && lineRow('Best play:', node.afterLine, 'after')]));
-    c.appendChild(folded(`Next best: ${escapeHtml(m.bestSan)}`, [node.bestLine && lineRow('Line:', node.bestLine, 'best')]));
-  }
+  // What a line is worth to the player who moved: the engine's score where material ends level.
+  const worth = (line, score) => (score != null ? signed(score) : line.mate ? 'checkmate'
+    : line.delta ? `material ${signed(line.delta)}` : 'material even');
+  const san = escapeHtml(m.san), best = escapeHtml(m.bestSan);
+  const after = row('after', `After ${san}`, node.afterLine, worth(card.lineA, card.evalGap?.afterPlayed),
+    kind === 'missed' ? r.lost : null);
+  const better = row('best', m.isBest ? `Next best: ${best}` : `Better was ${best}`, node.bestLine,
+    worth(card.lineB, card.evalGap?.afterBest), kind === 'allowed' ? r.gaveUp : null);
+  const threat = row('pass', mine ? 'Their threat, if you had skipped a move' : 'Your threat, if they had skipped a move', node.threatPass);
+  const idea = row('pass', `Its threat, if ${mine ? 'they' : 'you'} skipped a move`, node.ideaPass);
+  const lines = document.createElement('div');
+  lines.className = 'subs';
+  lines.append(...(kind === 'missed' ? [better, idea, after, threat] : [after, threat, better, idea]).filter(Boolean));
+  c.appendChild(lines);
   const actions = document.createElement('div');
   actions.className = 'card-actions';
-  const btn = document.createElement('button');
-  btn.className = 'secondary small';
-  btn.textContent = 'Compare where both lines end';
-  btn.onclick = () => openCompare(node);
-  actions.appendChild(btn);
+  actions.appendChild(compareButton(node));
   if (node.kind !== 'user' && !m.isBest) {
     const ai = document.createElement('button');
-    ai.className = 'small ai-btn';
+    ai.className = 'key ai-btn';
     ai.hidden = !servicesReady;
-    ai.textContent = '✦ Explain this with AI';
+    ai.innerHTML = `${CROWNED_PAWN}<span>Explain with AI</span>`;
     ai.title = 'Ask the coach about this move (one coach question)';
     ai.onclick = (e) => { e.stopPropagation(); trackPaidInteraction('explain_ai_click'); explainWithAi(node); };
     actions.appendChild(ai);
   }
   c.appendChild(actions);
+  if (lead) para('muted', rich(card.summary));
+  if (r.position) para('muted position', rich(r.position)); // material ends level: the clearest positional differences
   return c;
+}
+
+const CROWNED_PAWN = '<svg aria-hidden="true" width="34" height="34" viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="m14 9 9 8 9-12 9 12 9-8-5 19-5 5 3 13 10 10v4H11v-4l10-10 3-13-5-5Z" stroke="#fff" stroke-opacity=".75" stroke-width="3"/><circle cx="32" cy="30" r="7" fill="#fff"/><path d="M28 37h8l2 10 7 7v5H19v-5l7-7Z" fill="#fff"/></svg>';
+
+const lineEnd = (card, line) => line.plies[line.end - 1] || card.start;
+
+// Opens Compare, and previews it: the quarter of the board where the two final positions differ most.
+function compareButton(node) {
+  const btn = document.createElement('button');
+  btn.className = 'key compare-btn';
+  const open = state.compare === node;
+  btn.setAttribute('aria-pressed', String(open));
+  const [a, b] = [node.card.lineA, node.card.lineB].map((line) => squaresOf(lineEnd(node.card, line).fen));
+  const quarter = differingQuarter(a, b);
+  btn.innerHTML = `<span class="thumbs" aria-hidden="true">${thumbHtml(a, quarter, 'after')}${thumbHtml(b, quarter, 'best')}</span>` +
+    `<span>${open ? 'Back to the board' : 'Compare positions'}</span>`;
+  btn.title = 'Compare where both lines end';
+  btn.onclick = () => (state.compare === node ? show(state.node) : openCompare(node));
+  return btn;
+}
+
+// A FEN's pieces as 64 squares in reading order from the side you see the board from.
+function squaresOf(fen) {
+  const squares = [...fen.split(' ')[0].replaceAll('/', '')].flatMap((ch) => (/\d/.test(ch) ? Array(Number(ch)).fill('') : [ch]));
+  return orientation() === 'black' ? squares.reverse() : squares;
+}
+
+function differingQuarter(a, b) {
+  const quarters = [[0, 0], [0, 4], [4, 0], [4, 4]]; // top row, left column of each 4x4 quarter
+  const differences = ([top, left]) => a.filter((piece, i) => piece !== b[i] &&
+    Math.floor(i / 8) >= top && Math.floor(i / 8) < top + 4 && i % 8 >= left && i % 8 < left + 4).length;
+  return quarters.reduce((most, q) => (differences(q) > differences(most) ? q : most));
+}
+
+const ROLE = { k: 'king', q: 'queen', r: 'rook', b: 'bishop', n: 'knight', p: 'pawn' };
+function thumbHtml(squares, [top, left], cls) {
+  let pieces = '';
+  for (let row = 0; row < 4; row++) for (let col = 0; col < 4; col++) {
+    const piece = squares[(top + row) * 8 + left + col];
+    if (!piece) continue;
+    const color = piece === piece.toUpperCase() ? 'white' : 'black';
+    pieces += `<piece class="${ROLE[piece.toLowerCase()]} ${color}" style="left:${col * 25}%;top:${row * 25}%"></piece>`;
+  }
+  return `<span class="thumb cg-wrap t-${cls}">${pieces}</span>`;
 }
 
 function moveNoteLabel(note) {
@@ -1081,21 +1161,33 @@ function moveNoteClass(note) {
 }
 
 function highlightComment(node) {
-  const detail = document.createElement('button');
-  detail.className = 'comment';
-  detail.type = 'button';
-  detail.classList.add('move-note');
-  detail.onclick = () => jumpToMove(node);
-  detail.innerHTML = `<b class="${moveNoteClass(node.highlight)}">${moveNoteLabel(node.highlight)} · ${escapeHtml(moveLabel(node.rec, true) + node.rec.san)}</b>
-    <span class="move-note-text">${escapeHtml(node.highlight.text)}</span>`;
-  return detail;
+  const c = document.createElement('div');
+  c.className = 'comment move-note';
+  c.appendChild(moveTitle(node));
+  c.insertAdjacentHTML('beforeend', `<p class="c-kind"><b class="${moveNoteClass(node.highlight)}">${moveNoteLabel(node.highlight)}</b></p>
+    <p class="lead-text">${escapeHtml(node.highlight.text)}</p>`);
+  return c;
 }
 
+// The game as a scoresheet: White's and Black's move side by side, your own tries under the move they replace.
 function renderMoves() {
   const box = $('moves');
   box.innerHTML = '';
   let row = null;
   const main = mainline();
+  const tries = (nodes) => {
+    if (!nodes.length) return;
+    const block = document.createElement('div');
+    block.className = 'block';
+    for (const alt of nodes) {
+      const line = document.createElement('div');
+      line.className = 'vline v-user';
+      line.appendChild(renderInline(alt));
+      block.appendChild(line);
+    }
+    box.appendChild(block);
+    row = null; // the next move starts a fresh row, with "…" if it is Black's
+  };
   for (const node of main.slice(1)) {
     const { n, white } = moveNumber(node.rec.ply);
     if (white || !row) {
@@ -1106,99 +1198,79 @@ function renderMoves() {
       box.appendChild(row);
     }
     row.appendChild(moveSpan(node));
-    const block = [];
-    const m = visibleMoment(node);
-    if (m && (node.card || !state.you || m.color === state.you)) block.push(commentFor(node)); // both sides now carry cards
-    if (node.highlight) block.push(highlightComment(node));
-    for (const alt of node.parent.children) {
-      if (alt.kind !== 'user') continue;
-      const d = document.createElement('div');
-      d.className = 'vline v-user';
-      d.appendChild(renderInline(alt));
-      block.push(d);
-    }
-    if (block.length) {
-      const wrap = document.createElement('div');
-      wrap.className = 'block';
-      block.forEach((b) => wrap.appendChild(b));
-      box.appendChild(wrap);
-      row = null; // the next move starts a fresh row, with "…" if it is Black's
-    }
+    tries(node.parent.children.filter((alt) => alt.kind === 'user'));
   }
   const last = main[main.length - 1];
-  const tail = last.children.filter((c) => c.kind === 'user'); // your moves after the game's last move
-  if (tail.length) {
-    const d = document.createElement('div');
-    d.className = 'block';
-    for (const alt of tail) {
-      const v = document.createElement('div');
-      v.className = 'vline v-user';
-      v.appendChild(renderInline(alt));
-      d.appendChild(v);
-    }
-    box.appendChild(d);
-  }
+  tries(last.children.filter((c) => c.kind === 'user')); // your moves after the game's last move
   if (last.rec.outcome) {
     const result = document.createElement('div');
     result.className = 'result';
     result.textContent = String(last.rec.outcome);
     box.appendChild(result);
   }
-  const current = box.querySelector('.mv.current');
-  current?.scrollIntoView({ block: 'nearest' });
-  // On a judged move, also bring its comment into view, up to the first line under it.
-  const block = (visibleMoment(state.node) || state.node.highlight) && current?.closest('.row')?.nextElementSibling;
-  if (block?.classList.contains('block')) revealBelow(current, block.querySelector('.vline') || block);
+  if (main.length === 1 && !box.childElementCount) box.innerHTML = '<p class="muted">The moves appear here.</p>';
+  $('next-mistake').hidden = !judgedNodes().length;
+  $('to-mate').hidden = !main.some(isMate);
+  keepMoveInView();
 }
 
-// Scroll the move list so everything from `top` down to `bottom` shows, `top` winning if it can't all fit.
-function revealBelow(top, bottom) {
-  // The move list scrolls on its own on wide screens, together with the blunder list otherwise.
-  const list = [$('moves'), $('study')].find((e) => getComputedStyle(e).overflowY === 'auto' && e.scrollHeight > e.clientHeight);
-  if (!list) return;
-  const box = list.getBoundingClientRect();
-  const t = top.getBoundingClientRect().top, b = bottom.getBoundingClientRect().bottom;
-  if (b > box.bottom) list.scrollTop += Math.min(b - box.bottom + 8, t - box.top - 4);
+// Scroll only the list, never the page, so the current move keeps a little of the game around it.
+function keepMoveInView() {
+  const box = $('moves'), current = box.querySelector('.mv.current');
+  if (!box.clientHeight) return;
+  if (!current) { if (state.node === state.root) box.scrollTop = 0; return; }
+  const list = box.getBoundingClientRect(), move = current.getBoundingClientRect(), around = move.height * 2;
+  if (move.top - around < list.top || move.bottom + around > list.bottom) {
+    box.scrollTop += move.top - list.top - (list.height - move.height) / 2;
+  }
 }
+
+const judgedNodes = () => mainline().filter((n) => visibleMoment(n) && (n.card || n.moment.pending));
+const isMate = (n) => n.highlight?.kind === 'checkmate' || n.rec.san?.endsWith('#');
+$('next-mistake').onclick = () => {
+  const judged = judgedNodes(), at = nearestGameNode(state.node).rec.ply;
+  const next = judged.find((n) => n.rec.ply > at) || judged[0];
+  if (next) jumpToMove(next);
+};
+$('to-mate').onclick = () => {
+  const mate = mainline().find(isMate);
+  if (mate) jumpToMove(mate);
+};
 
 function jumpToMove(node) {
   show(node);
-  if (phone.matches) $('board').scrollIntoView({ block: 'nearest' });
 }
 
 function renderMoments() {
   const sec = $('moments');
   const box = $('moments-body');
   const r = state.review;
-  if (!r) { sec.hidden = true; return; }
+  if (!r) { sec.hidden = true; box.replaceChildren(); return; }
   const all = r.moments.filter(m => (m.card || m.pending) && shownJudgement(m.judgement));
   const nodes = mainline();
   const notes = nodes.filter(n => n.highlight);
   const material = notes.filter(n => n.highlight.kind === 'material_reply');
   const firstSide = state.you || 'white';
   const sideCounts = (first, total) => state.you
-    ? `yours (${first}), theirs (${total - first})`
-    : `White (${first}), Black (${total - first})`;
+    ? `${first} yours, ${total - first} theirs`
+    : `${first} by White, ${total - first} by Black`;
   sec.hidden = false;
   box.replaceChildren();
   const addMoment = (node, label, className = '') => {
-    const row = document.createElement('div');
-    row.className = 'moment-row';
     const move = document.createElement('button');
-    move.className = `secondary moment ${className}`;
+    move.className = `moment ${className}`;
     move.innerHTML = label;
     move.dataset.ply = node.rec.ply;
     move.setAttribute('aria-current', String(node === state.node));
     move.onclick = () => jumpToMove(node);
-    row.appendChild(move);
-    box.appendChild(row);
+    box.appendChild(move);
   };
   const waiting = all.filter((m) => m.pending).length;
   if (waiting) {
     const done = all.length - waiting;
     $('moments-title').textContent = `Explaining the mistakes in this game: ${done} of ${all.length}`;
     box.insertAdjacentHTML('beforeend', `<div class="moments-wait"><span class="pbar"><span class="pbar-fill" style="width:${Math.round(done / all.length * 100)}%"></span></span>` +
-      `<span class="muted">Select a move below to see its position.</span></div>`);
+      '<span class="muted">Select a move below to see its position.</span></div>');
   } else {
     const highlights = sideCounts(material.filter(n => n.highlight.color === firstSide).length, material.length);
     const parts = [];
@@ -1209,7 +1281,7 @@ function renderMoments() {
       const label = { blunder: 'Blunders', mistake: 'Mistakes', inaccuracy: 'Inaccuracies' }[judgement];
       parts.push(`${label}: ${sideCounts(moves.filter(m => m.color === firstSide).length, moves.length)}`);
     }
-    $('moments-title').textContent = parts.join(' · ');
+    $('moments-title').innerHTML = parts.map((part) => `<span>${part}</span>`).join('');
   }
   if (!all.length && !notes.length) box.insertAdjacentHTML('beforeend', '<div class="muted">No annotated moves found.</div>');
   const judged = new Map(all.map(m => [m.index, m]));
@@ -1218,107 +1290,119 @@ function renderMoments() {
       const who = node.parent.rec.turn;
       const side = state.you ? (who === state.you ? 'Your move' : 'Opponent’s move') :
         (who === 'white' ? 'White' : 'Black');
-      addMoment(node, `<b>${escapeHtml(moveLabel(node.rec, true) + node.rec.san)}</b> <span class="${moveNoteClass(node.highlight)}">${side} · ${moveNoteLabel(node.highlight)}</span>`);
+      addMoment(node, `<b>${escapeHtml(moveLabel(node.rec, true) + node.rec.san)}</b> <span class="${moveNoteClass(node.highlight)}">${side}: ${moveNoteLabel(node.highlight)}</span>`);
       return;
     }
     const m = judged.get(index);
     if (!m) return;
     const isMine = !state.you || m.color === state.you;
-    const { n, white } = moveNumber(m.index);
-    addMoment(node, `<span class="mnum">${n}${white ? '.' : '…'}</span> <b>${escapeHtml(m.san)}${GLYPH[m.judgement]}</b> ` +
-      `${chipFor(m, m.card)} ` +
-      `<span class="muted">best ${escapeHtml(m.bestSan)}</span>`, `j-${m.judgement}${isMine ? '' : ' theirs'}`);
+    addMoment(node, `<b>${escapeHtml(moveLabel(node.rec, true) + m.san)}<span class="j-${m.judgement}">${GLYPH[m.judgement]}</span></b> ` +
+      `<span class="muted">best ${escapeHtml(m.bestSan)}</span> ` +
+      `${chipFor(m, m.card)}`, isMine ? '' : 'theirs');
   });
 }
 
-// ---------- phone layout: move strip, explanation panel, tabs ----------
+// ---------- layout: three columns, or the board with tabs ----------
 
+// Narrow: the columns beside the board become tabs. Phone: the board on top, the tabs at the bottom.
+const compact = window.matchMedia('(max-width: 1199px)');
 const phone = window.matchMedia('(max-width: 820px)');
 
-// The line you are on, start to end: the path to here plus what follows.
-function renderStrip() {
-  const box = $('strip');
-  box.innerHTML = '';
-  const line = pathTo(state.node);
-  for (let n = state.node.children[0]; n; n = n.children[0]) line.push(n);
-  let prevKind = 'game';
-  line.forEach((n, i) => {
-    const el = moveSpan(n, { number: true, forceNumber: i === 0 || n.kind !== prevKind });
-    if (isVariation(n)) el.classList.add(`in-${n.kind}`);
-    box.appendChild(el);
-    prevKind = n.kind;
-  });
-  box.querySelector('.mv.current')?.scrollIntoView({ inline: 'center', block: 'nearest' });
+// The page beside the board: the explanation for where you are (this move, the move a variation
+// belongs to, or the move about to be played from here), else the list of moments to look at.
+function renderExplain() {
+  const box = $('explain-body');
+  const node = state.node;
+  const owner = node.moment ? node : cardOwnerOf(node) || node.children.find((c) => c.card);
+  const explained = !!node.highlight || !!(owner && visibleMoment(owner));
+  $('explanation-col').classList.toggle('explained', explained);
+  $('game-head').hidden = !state.root.children.length && !state.headers.White && !state.headers.Black;
+  $('moments').hidden = !state.review;
+  if (node.highlight) { box.replaceChildren(highlightComment(node)); return; }
+  if (explained) { box.replaceChildren(commentFor(owner)); return; }
+  box.replaceChildren();
+  const say = (cls, text) => box.insertAdjacentHTML('beforeend', `<p class="${cls}">${text}</p>`);
+  if (!state.review && node === state.root && !node.children.some((c) => c.kind === 'game')) { renderStart(box); return; }
+  if (node !== state.root) box.appendChild(moveTitle(node));
+  if (node.kind === 'user') {
+    say('lead-text', 'Your own move.');
+    if (!$('whatif').checked) say('muted', 'Turn on “Explain moves I try” to compare moves like this with the best one.');
+    return;
+  }
+  if (!state.review) {
+    say('lead-text', 'This game is not reviewed yet.');
+    say('muted', 'Press Review to find its mistakes and see why they were mistakes.');
+    return;
+  }
+  const judged = judgedNodes();
+  const waiting = judged.filter((n) => n.moment.pending).length;
+  if (node !== state.root) say('lead-text', 'No mistake at this move.');
+  else if (!judged.length && !waiting) say('lead-text', 'No blunders or mistakes in this game.');
 }
 
-// The explanation for where you are: this move, the move a variation belongs to,
-// or the move about to be played from here.
-function renderExplain() {
-  const box = $('explain');
-  box.innerHTML = '';
-  const node = state.node;
-  if (node.highlight) {
-    box.appendChild(highlightComment(node));
+// Nothing is open yet: what this page is for, and three ways to begin.
+function renderStart(box) {
+  const start = state.node.rec.fen.startsWith('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR ');
+  if (!start) {
+    box.innerHTML = `<h2 class="move-title long">${state.node.rec.turn === 'white' ? 'White' : 'Black'} to move</h2>
+      <p class="lead-text">Drag a piece to try a move and see how it compares with the best one.</p>`;
     return;
   }
-  const owner = node.moment ? node : cardOwnerOf(node) || node.children.find((c) => c.card);
-  if (owner && visibleMoment(owner)) {
-    box.appendChild(commentFor(owner));
-    return;
+  box.innerHTML = `<h2 class="move-title long">See why your move was a mistake</h2>
+    <p class="lead-text">Open one of your games, or start with an example that is already reviewed.</p>`;
+  const list = document.createElement('div');
+  list.className = 'start-list';
+  if (compact.matches) {
+    const games = document.createElement('button');
+    games.textContent = 'Open your own game';
+    games.onclick = () => setSheet('games');
+    list.appendChild(games);
   }
-  const judged = mainline().filter(n => visibleMoment(n) && (n.card || n.moment.pending));
-  const waiting = judged.filter((n) => n.moment?.pending).length;
-  if (waiting) {
-    box.innerHTML = `<p class="muted">No mistake at this move. The list of mistakes appears when all ${judged.length} are explained ` +
-      `(${judged.length - waiting} so far).</p>`;
-    return;
-  }
-  box.innerHTML = judged.length
-    ? '<p class="muted">No mistake at this move. Jump to one:</p>'
-    : `<p class="muted">${state.review ? 'No blunders or mistakes in this game.' : 'Open a reviewed game in the Games tab.'}</p>`;
-  for (const n of judged) {
-    const m = n.moment;
-    const el = document.createElement('div');
-    el.className = `moment j-${m.judgement}`;
-    el.innerHTML = `<b>${escapeHtml(moveLabel(n.rec, true) + m.san)}${GLYPH[m.judgement]}</b> ` +
-      `${chipFor(m, n.card)} ` +
-      `<span class="muted">best ${escapeHtml(m.bestSan)}</span>`;
-    el.onclick = () => show(n);
-    box.appendChild(el);
-  }
+  for (const link of $('examples').querySelectorAll('a[href*="example="]')) list.appendChild(link.cloneNode(true));
+  box.appendChild(list);
 }
 
 function setSheet(name) {
-  const tool = [...document.querySelectorAll('[data-tool-panel]')].find(p => p.dataset.toolPanel === name);
   document.body.dataset.sheet = name;
   if (name === 'games' && lookupEnabled && !recent.loaded && !recent.offline) refreshLichessGames();
-  document.body.dataset.toolOpen = String(Boolean(tool));
-  document.querySelectorAll('[data-tool-panel]').forEach(p => p.classList.toggle('tool-active',p.dataset.toolPanel === name));
   document.querySelectorAll('#sheet-tabs button').forEach((b) => {
     b.classList.toggle('active', b.dataset.sheet === name);
     b.setAttribute('aria-pressed', String(b.dataset.sheet === name));
   });
+  $('report-btn').setAttribute('aria-expanded', String(name === 'report'));
+  if (name === 'moves') keepMoveInView(); // it had no size to scroll while hidden
+  document.dispatchEvent(new CustomEvent('sheet-change', { detail: name }));
 }
 
-// Keep the account-first introduction above the board at every screen size.
-// Only the saved-games list and settings move into tabs on narrow screens.
-function placeLoader() {
-  $('paste-game').appendChild($('loader'));
-  if (phone.matches) $('games').prepend($('mygames-wrap'));
-  else $('header-actions').prepend($('mygames-wrap'));
-  $('mygames').hidden = !phone.matches;
-  if (phone.matches) { $('settings-sheet').appendChild($('settings')); $('settings').hidden = false; }
-  else { $('settings-wrap').appendChild($('settings')); $('settings').hidden = true; }
-  // Review tools stay beside the board; resizing never reparents an active tool.
-  if (!phone.matches && document.querySelector('#sheet-tabs button.active')?.classList.contains('phone-tool')) setSheet('explain');
-  document.body.classList.toggle('phone', phone.matches);
+// The same controls, moved to where each layout has room for them.
+function placeControls() {
+  const move = (id, parent, before = null) => {
+    if ($(id).parentElement !== parent) parent.insertBefore($(id), before);
+  };
+  const narrow = compact.matches, small = phone.matches;
+  if (narrow) move('open-game', $('games'), $('games').firstElementChild);
+  else move('open-game', $('top'), $('status'));
+  if (narrow) move('examples-btn', $('open-game'));
+  else move('examples-btn', $('app-nav'), $('app-nav').firstElementChild);
+  if (small) move('whatif-label', $('settings-reviews'), $('show-mistakes').parentElement);
+  else move('whatif-label', $('nav'));
+  if (small) move('score', $('nav'));
+  else move('score', $('engine'), $('engine').firstElementChild);
+  if (small) move('engine', $('moves-panel'));
+  else move('engine', $('board-col'), $('here'));
+  // Beside the board everything shows at once: no tab stays selected behind it.
+  if (!narrow && document.body.dataset.sheet !== 'explain') setSheet('explain');
+  document.body.classList.toggle('phone', small);
+  if (state.node) { renderExplain(); keepMoveInView(); }
 }
 
 $('sheet-tabs').addEventListener('click', event => {
   const button = event.target.closest('button[data-sheet]');
-  if (button && $('sheet-tabs').contains(button)) setSheet(button.dataset.sheet);
+  if (button) setSheet(button.dataset.sheet);
 });
-phone.addEventListener('change', placeLoader);
+$('report-btn').onclick = () => setSheet(document.body.dataset.sheet === 'report' ? 'explain' : 'report');
+compact.addEventListener('change', placeControls);
+phone.addEventListener('change', placeControls);
 
 // ---------- compare ----------
 
@@ -1327,23 +1411,26 @@ function openCompare(node) {
   if (!c) return;
   if (state.node !== node && !isVariation(state.node)) show(node);
   state.compare = node;
-  const endOf = (line) => line.plies[line.end - 1] || c.start;
   cg.setAutoShapes([]); // arrows are drawn on the next frame, when the hidden board measures 0 wide
   $('board').hidden = true;
   $('compare').hidden = false;
-  for (const [mini, rec] of [[miniA, endOf(c.lineA)], [miniB, endOf(c.lineB)]]) {
+  for (const [mini, rec] of [[miniA, lineEnd(c, c.lineA)], [miniB, lineEnd(c, c.lineB)]]) {
     mini.set({ fen: rec.fen, orientation: orientation(), turnColor: rec.turn, lastMove: rec.lastMove || undefined, check: rec.check });
     mini.redrawAll();
   }
-  const sign = (x) => (x > 0 ? '+' : '') + x;
   const cls = (x) => (x < 0 ? 'neg' : x > 0 ? 'pos' : '');
-  $('cmpAcap').innerHTML = `<b>After your move</b> ${escapeHtml(node.moment.san)} · material <span class="${cls(c.lineA.delta)}">${sign(c.lineA.delta)}</span>`;
-  $('cmpBcap').innerHTML = `<b>After the best move</b> ${escapeHtml(node.moment.bestSan)} · material <span class="${cls(c.lineB.delta)}">${sign(c.lineB.delta)}</span>`;
-  $('context').className = 'ctx-var';
-  $('context').innerHTML = `<b>Compare</b> · where both lines settle · difference ${sign(c.lineB.delta - c.lineA.delta)} for the best move · <button id="close-compare" class="secondary small">Close</button>`;
+  const who = mineOf(c) ? 'you' : 'them';
+  const caption = (san, line) => `<b>After ${escapeHtml(san)}</b> <span class="muted">material for ${who} <span class="${cls(line.delta)}">${signed(line.delta)}</span></span>`;
+  $('cmpAcap').innerHTML = caption(node.moment.san, c.lineA);
+  $('cmpBcap').innerHTML = caption(node.moment.bestSan, c.lineB);
+  const gap = c.lineB.delta - c.lineA.delta;
+  $('context').className = 'ctx-var ctx-compare';
+  $('context').innerHTML = `<b>Where both lines end.</b> <span class="muted">${gap ? `Material differs by ${Math.abs(gap)} for ${gap > 0 ? 'the best move' : `the move ${who === 'you' ? 'you' : 'they'} played`}.` : 'Material is the same in both.'}</span> <button id="close-compare" class="soft">Close</button>`;
   $('close-compare').onclick = () => show(state.node);
   $('caption').hidden = false;
   $('caption').innerHTML = rich(c.summary);
+  $('caption').classList.add('repeats');
+  renderExplain();
 }
 
 // ---------- moving pieces ----------
@@ -1430,9 +1517,7 @@ function renderAnalysis(res) {
   const wc = res.gameOver ? (res.gameOver === '1-0' ? 1 : res.gameOver === '0-1' ? -1 : 0) : res.wc;
   const bar = $('evalbar');
   bar.classList.toggle('flipped', orientation() === 'black');
-  bar.classList.toggle('black-better', wc < 0);
-  $('evalbar').style.setProperty('--wcp', `${((wc + 1) / 2) * 100}%`);
-  $('evaltext').textContent = res.gameOver ? '' : res.mate != null ? 'M' + Math.abs(res.mate) : Math.abs(res.cp / 100).toFixed(1);
+  bar.style.setProperty('--wcp', `${((wc + 1) / 2) * 100}%`);
 
   const pv = $('pv');
   pv.innerHTML = '';
@@ -1544,7 +1629,13 @@ function addMsg(role, text, extra = {}) {
     (extra.tools?.length ? `<div class="meta">checked with: ${extra.tools.map((t) => escapeHtml(String(t.tool).replaceAll('_', ' '))).join(', ')}</div>` : '') +
     (extra.unchecked?.length ? `<div class="warn">⚠ not checked against the engine: ${escapeHtml(extra.unchecked.join(', '))}</div>` : '');
   $('chat-log').appendChild(el);
+  showChatEnd();
+}
+
+// The newest message in view: in its own list, and in the column the coach shares with the explanation.
+function showChatEnd() {
   $('chat-log').scrollTop = $('chat-log').scrollHeight;
+  if (!compact.matches) $('explanation-col').scrollTop = $('explanation-col').scrollHeight;
 }
 
 // "Like it?": a star on GitHub, from config.json; hidden while github_url is not set.
@@ -1556,10 +1647,6 @@ function showSupport() {
     if (ok) $(id).href = url;
   }
   $('support').hidden = links.every(([id]) => $(id).hidden);
-  for (const [id, from] of [['about-star', 'support-star']]) {
-    $(id).hidden = $(from).hidden;
-    $(id).href = $(from).href;
-  }
 }
 
 // The version of the app files (what the service worker installed), for "About", and the GPL source
@@ -1619,7 +1706,7 @@ function answerFreePlan(text) {
   addMsg('user', text, { where: $('context').innerText });
   $('chat-input').value = '';
   const msg = 'That is a question for the coach, which is part of the paid plan. ' +
-    (coachMode() ? (account.signedIn() ? 'Subscribe from the account button at the top to ask it.' : 'Sign in from the button at the top to ask it.')
+    (coachMode() ? (account.signedIn() ? 'Subscribe in Settings to ask it.' : 'Sign in from Settings to ask it.')
       : appConfig.upgrade_url ? 'It answers in plain words and checks every move with the engine.' : 'It is coming soon.');
   addMsg('assistant', msg);
   if (appConfig.upgrade_url) {
@@ -1746,7 +1833,7 @@ async function sendChat(text, source = 'chat') {
   pending.setAttribute('aria-live', 'polite');
   pending.textContent = 'Coach is thinking…';
   $('chat-log').appendChild(pending);
-  $('chat-log').scrollTop = $('chat-log').scrollHeight;
+  showChatEnd();
   $('chat-send').disabled = true;
   $('chat-send').textContent = 'Waiting…';
   $('chat-send').setAttribute('aria-busy', 'true');
@@ -1768,7 +1855,7 @@ async function sendChat(text, source = 'chat') {
     chat.busy = false;
     pending.remove();
     $('chat-send').disabled = false;
-    $('chat-send').textContent = 'Send';
+    $('chat-send').textContent = 'Ask';
     $('chat-send').setAttribute('aria-busy', 'false');
     $('coach-select').disabled = false;
     $('chat-status').textContent = '';
@@ -1883,27 +1970,18 @@ function resetChat() {
   $('chat-count').textContent = '';
 }
 
-// The moments list folds to its title bar; the choice is remembered.
-function setFold(id, open) {
-  const sec = $(id);
-  sec.classList.toggle('collapsed', !open);
-  const btn = $(`${id}-toggle`);
-  btn.setAttribute('aria-expanded', String(open));
-  btn.querySelector('.chev').textContent = open ? '▾' : '▸';
-  localStorage.setItem(`${id}Open`, open ? '1' : '0');
+// Under an explanation the list of key moments folds to its title; the choice is remembered.
+// Where there is nothing to explain the list is the page, always open (style.css).
+function foldMoments(open) {
+  $('moments').classList.toggle('collapsed', !open);
+  $('moments-toggle').setAttribute('aria-expanded', String(open));
 }
-
-function initFold(id, defaultOpen, onOpen) {
-  const stored = localStorage.getItem(`${id}Open`);
-  $(`${id}-toggle`).onclick = () => {
-    const open = $(id).classList.contains('collapsed');
-    setFold(id, open);
-    if (open) onOpen?.();
-  };
-  setFold(id, stored === null ? defaultOpen : stored === '1');
-}
-
-initFold('moments', true);
+$('moments-toggle').onclick = () => {
+  const open = $('moments').classList.contains('collapsed');
+  foldMoments(open);
+  localStorage.setItem('keyMomentsOpen', open ? '1' : '0');
+};
+foldMoments(localStorage.getItem('keyMomentsOpen') === '1');
 
 $('chat-send').onclick = () => sendChat($('chat-input').value);
 $('chat-input').addEventListener('keydown', (e) => {
@@ -1943,6 +2021,7 @@ function toGame() {
 
 document.querySelectorAll('[data-nav]').forEach((b) => (b.onclick = () => nav(b.dataset.nav)));
 $('to-game').onclick = toGame;
+$('flip').onclick = flip;
 $('load').onclick = async () => {
   const text = $('input').value;
   await appReady;
@@ -1956,7 +2035,7 @@ $('account-form').onsubmit = async (e) => {
   const lichess = $('user').value.trim(), chesscom = $('user-cc').value.trim();
   if (!lichess && !chesscom) {
     $('account-status').textContent = 'Enter a Lichess or chess.com username to find your games.';
-    $('user').focus();
+    $($('source').value === 'chesscom' ? 'user-cc' : 'user').focus();
     return;
   }
   $('find-games').disabled = true;
@@ -1971,29 +2050,27 @@ $('account-form').onsubmit = async (e) => {
     $('account-status').textContent = 'Finding your recent games for ' + savedNames() + '…';
     localStorage.setItem('user', lichess);
     localStorage.setItem('userCc', chesscom);
-    $('accounts-title').textContent = 'Your game accounts';
     $('auto-review-option').hidden = false;
     recent.loaded = false;
     await refreshLichessGames(true);
     if (ticket !== submission || owner !== recent) return;
-    $('account-status').textContent = savedNames() + ' — ' + (recent.offline ? 'Could not fetch games. Check your connection and try again.'
+    $('account-status').textContent = savedNames() + '. ' + (recent.offline ? 'Could not fetch games. Check your connection and try again.'
       : recent.errors.length ? recent.errors.join(' ')
-      : recent.games.length ? 'Choose a game below, then press Review. Your usernames are saved on this device.'
+      : recent.games.length ? 'Pick the games to review.'
       : 'No recent games found. Check your usernames or paste a game instead.');
-    toggleMyGames(true);
-    if (phone.matches) setSheet('games');
+    renderMyGames();
+    if (compact.matches) setSheet('games');
   }
 };
-$('edit-accounts').onclick = () => {
+$('save-accounts').onclick = () => {
   if (!lookupEnabled) return;
-  if (phone.matches) setSheet('explain');
-  else toggleSettings(false);
-  $('account-setup').open = true;
-  $('account-setup').scrollIntoView({ behavior: 'smooth', block: 'start' });
-  $('user').focus({ preventScroll: true });
+  for (const id of ['user', 'user-cc']) $(id).value = $(`set-${id}`).value.trim();
+  if ($('source').value === 'paste' || !$($('source').value === 'chesscom' ? 'user-cc' : 'user').value) pickSource($('user').value ? 'lichess' : 'chesscom');
+  toggleSettings(false);
+  $('account-form').requestSubmit();
 };
 $('settings-btn').onclick = () => toggleSettings();
-$('settings-done').onclick = () => (phone.matches ? setSheet('explain') : toggleSettings(false));
+$('settings-done').onclick = () => toggleSettings(false);
 for (const [id, key] of [['show-mistakes', 'showMistakes'], ['show-highlights', 'showHighlights']]) {
   const control = $(id);
   control.checked = localStorage.getItem(key) !== '0';
@@ -2019,9 +2096,6 @@ $('inaccuracies').onchange = async (e) => {
     if (n) show(n);
   }
 };
-document.addEventListener('pointerdown', (e) => {
-  if (!phone.matches && !$('settings').hidden && !$('settings-wrap').contains(e.target)) toggleSettings(false);
-});
 $('autosync').onchange = async (e) => {
   if (!lookupEnabled) return;
   e.target.blur();
@@ -2036,85 +2110,77 @@ const batch = { running: false };
 
 function renderMyGames() {
   const box = $('mygames-list');
-  if (!box) return;
   const reviews = state.reviews || [];
   const reviewed = new Map(reviews.map((r) => [r.id, r]));
   const hasName = recent.accounts.some(Boolean);
-  const section = (text) => box.insertAdjacentHTML('beforeend', `<div class="mg-section">${text}</div>`);
-  const note = (text) => box.insertAdjacentHTML('beforeend', `<p class="muted acc-help">${text}</p>`);
-  const counts = (r) => `<span class="counts"><span class="j-blunder">${r.blunders}??</span> <span class="j-mistake">${r.mistakes}?</span> ✓</span>`;
-  const open = (id) => async () => { toggleMyGames(false); await openReview(id); if (phone.matches) $('sheet-tabs').querySelector('button[data-sheet]').click(); };
+  const section = (text) => box.insertAdjacentHTML('beforeend', `<h3 class="mg-section">${text}</h3>`);
+  const note = (text) => { if (text) box.insertAdjacentHTML('beforeend', `<p class="muted">${text}</p>`); };
+  const open = (id) => async () => { await openReview(id); if (compact.matches) setSheet('explain'); };
+  const place = box.scrollTop;
   box.innerHTML = '';
   const shown = new Set();
 
-  if (!lookupEnabled) note(lookupNote);
+  // One line per game: a box to tick or a dot when reviewed, who played, and when or how it went.
+  // The rest (site, speed, result) is in the tooltip, and on wider lists in the line itself.
+  const addRow = (g, r, names, facts) => {
+    const row = document.createElement(r ? 'button' : 'div');
+    row.className = `mg-row${r ? ' reviewed' : ''}${state.review?.id === g.id ? ' current' : ''}`;
+    row.dataset.id = g.id;
+    row.title = facts.filter(Boolean).join(', ');
+    const more = `<span class="mg-more muted">${escapeHtml(facts.filter(Boolean).join(', '))}</span>`;
+    if (r) {
+      row.innerHTML = `<span class="mg-dot" aria-hidden="true"></span><span class="mg-what">${names}${more}</span>` +
+        `<span class="counts" title="${r.blunders} blunders, ${r.mistakes} mistakes">${[r.blunders && `${r.blunders}??`, r.mistakes && `${r.mistakes}?`].filter(Boolean).join(' ')}</span>`;
+      row.onclick = open(g.id);
+    } else {
+      const off = batch.running ? 'disabled' : '';
+      row.innerHTML = `<label><input type="checkbox" ${picked.has(g.id) ? 'checked' : ''} ${off}><span class="mg-what">${names}${more}</span></label>` +
+        `<span class="mg-day muted">${escapeHtml(shortDay(g.played))}</span><button class="soft mg-one" ${off}>Review</button>`;
+      row.querySelector('input').onchange = (e) => { e.target.checked ? picked.add(g.id) : picked.delete(g.id); renderMyGamesFoot(); };
+      row.querySelector('.mg-one').onclick = () => reviewBatch([g.id]);
+    }
+    box.appendChild(row);
+  };
+  const surname = (name) => String(name || '').trim().split(/\s+/).pop(); // usernames are one word
+  const both = (g) => `<b title="${escapeHtml(g.white)} and ${escapeHtml(g.black)}">${escapeHtml(surname(g.white))}, ${escapeHtml(surname(g.black))}</b>`;
+
+  if (!lookupEnabled) note(reviews.length ? '' : 'Reviewed games stay here, on this device.');
   else if (recent.version < 0) note('Could not read saved accounts. Reload to try again.');
-  else if (!hasName) note('Enter your Lichess or chess.com username above and press Find my games.');
+  else if (!hasName) note(reviews.length ? '' : 'Enter a username to list your recent games. Reviewed games stay here, on this device.');
   else if (!recent.loaded) note(recent.offline ? 'Could not reach Lichess or chess.com. Are you online?' : recent.pending ? 'Fetching your recent games…' : 'Press Refresh to load your recent games.');
   else if (!recent.games.length) note('No games found for that username yet.');
-  if (recent.games.length) {
-    section('Recent on Lichess / chess.com');
-    if (recent.errors.length) note(escapeHtml(recent.errors.join(' ')));
-    for (const g of recent.games) {
-      shown.add(g.id);
-      const r = reviewed.get(g.id);
-      const row = document.createElement('div');
-      row.className = `mg-row${r ? ' reviewed' : ''}${state.review?.id === g.id ? ' current' : ''}`;
-      row.dataset.id = g.id;
-      const day = (g.played || '').split(' ')[0];
-      const vs = g.opponent ? `vs <b>${escapeHtml(g.opponent)}</b>` : `<b>${escapeHtml(g.white)}</b> vs <b>${escapeHtml(g.black)}</b>`;
-      const outcome = g.outcome ? ` · <span class="mg-${g.outcome}">${g.outcome}</span>` : '';
-      row.innerHTML = `<span class="mg-check">${r ? '' : `<input type="checkbox" ${picked.has(g.id) ? 'checked' : ''} ${batch.running ? 'disabled' : ''} aria-label="Select this game">`}</span>` +
-        `<span class="mg-what"><span class="site-tag ${siteClass(g.site)}">${escapeHtml(g.site)}</span> ${vs}${outcome}` +
-        `<span class="mg-when muted">${escapeHtml([g.speed, day].filter(Boolean).join(' · '))}</span></span>` +
-        (r ? counts(r) : `<button class="secondary mg-one" ${batch.running ? 'disabled' : ''}>Review</button>`);
-      if (r) row.onclick = open(g.id);
-      else {
-        row.querySelector('input').onchange = (e) => { e.target.checked ? picked.add(g.id) : picked.delete(g.id); renderMyGamesFoot(); };
-        row.querySelector('.mg-one').onclick = () => reviewBatch([g.id]);
-      }
-      box.appendChild(row);
-    }
+  if (recent.errors.length) note(escapeHtml(recent.errors.join(' ')));
+  for (const g of recent.games) {
+    shown.add(g.id);
+    addRow(g, reviewed.get(g.id), g.opponent ? `<b>${escapeHtml(g.opponent)}</b>` : both(g),
+      [g.opponent && g.outcome, g.speed, gameDate(g.played), g.site]);
   }
 
   const others = reviews.filter((r) => !shown.has(r.id));
-  if (others.length) {
-    section(recent.games.length ? 'Other reviews' : 'Your reviews');
-    for (const r of others) {
-      const row = document.createElement('div');
-      row.className = `mg-row reviewed${state.review?.id === r.id ? ' current' : ''}`;
-      row.dataset.id = r.id;
-      const day = (r.played || r.date || '').split(' ')[0];
-      const when = /\d/.test(day) ? day.replace(/\.\?+/g, '') : '';
-      row.innerHTML = `<span class="mg-check"></span><span class="mg-what"><span class="site-tag ${siteClass(siteOf(r))}">${escapeHtml(siteOf(r))}</span> ` +
-        `<b>${escapeHtml(r.white)}</b> vs <b>${escapeHtml(r.black)}</b><span class="mg-when muted">${escapeHtml([r.result, when].filter(Boolean).join(' · '))}</span></span>` +
-        counts(r);
-      row.onclick = open(r.id);
-      box.appendChild(row);
-    }
-  } else if (lookupEnabled && !recent.games.length && !reviews.length) {
-    note('No reviewed games yet. Find your games using a username, or use “Or, you can also paste a game”.');
+  if (others.length && recent.games.length) section('Other reviews');
+  for (const r of others) {
+    addRow(r, r, both(r), [gameDate(r.played || r.date), r.result, siteOf(r) === 'pasted' ? '' : siteOf(r)]);
   }
+  box.scrollTop = place;
   renderMyGamesFoot();
+}
+
+// "12 May", or the year for an older game.
+function shortDay(played) {
+  const [year, month, day] = (played || '').split(/[ T]/)[0].split(/[.-]/).map(Number);
+  if (!year || !month || !day) return year ? String(year) : '';
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return year === new Date().getFullYear() ? `${day} ${months[month - 1]}` : String(year);
 }
 
 function renderMyGamesFoot() {
   for (const id of [...picked]) if ((state.reviews || []).some((r) => r.id === id)) picked.delete(id);
+  const open = recent.games.filter((g) => !(state.reviews || []).some((r) => r.id === g.id));
   const btn = $('mygames-review');
+  btn.hidden = !open.length && !batch.running;
   btn.disabled = batch.running || !picked.size;
   btn.textContent = batch.running ? 'Reviewing…' : picked.size ? `Review ${picked.size} selected` : 'Review selected';
-  const open = recent.games.filter((g) => !(state.reviews || []).some((r) => r.id === g.id));
   $('mygames-newest').hidden = !open.length || batch.running;
-}
-
-function toggleMyGames(open = $('mygames').hidden) {
-  if (phone.matches) open = true; // on a phone the list is the Games tab itself
-  $('mygames').hidden = !open;
-  $('sync').setAttribute('aria-expanded', String(open));
-  if (open) {
-    renderMyGames();
-    if (!recent.loaded && !recent.offline) refreshLichessGames(true);
-  }
 }
 
 // The newest 5 games you haven't reviewed, skipping the ones you have.
@@ -2154,7 +2220,7 @@ async function reviewBatch(ids) {
         try { s = await api('/api/review/status', { job }); } catch (e) { showError(e.message); break; }
         if (s.state === 'done') { first ??= s.id; break; }
         if (s.state === 'error') { showError('Review failed: ' + s.error); break; }
-        setProgress(`${prefix}judging the moves${s.total ? `: ${s.done} of ${s.total}` : ''}…`, (i + (s.total ? s.done / s.total : 0)) / ids.length);
+        setProgress(`${prefix ? `${prefix}judging` : 'Judging'} the moves${s.total ? `: ${s.done} of ${s.total}` : ''}…`, (i + (s.total ? s.done / s.total : 0)) / ids.length);
         await new Promise((r) => setTimeout(r, 800));
       }
       await refreshReviews();
@@ -2167,16 +2233,12 @@ async function reviewBatch(ids) {
   if (first && (state.review?.id ?? null) === startedOn) openReview(first);
 }
 
-$('sync').onclick = () => toggleMyGames();
 $('mygames-refresh').onclick = () => { recent.loaded = false; renderMyGames(); refreshLichessGames(true); };
 $('mygames-newest').onclick = () => pickNewest(5);
 $('mygames-review').onclick = () => reviewBatch(recent.games.map((g) => g.id).filter((id) => picked.has(id)));
-document.addEventListener('pointerdown', (e) => {
-  if (!$('mygames').hidden && !$('mygames-wrap').contains(e.target) && !phone.matches) toggleMyGames(false);
-});
 // What if is on unless you turned it off (it costs only engine time on this device, no LLM).
 $('whatif').checked = localStorage.getItem('whatif') !== '0';
-$('whatif').onchange = (e) => { localStorage.setItem('whatif', e.target.checked ? '1' : '0'); e.target.blur(); };
+$('whatif').onchange = (e) => { localStorage.setItem('whatif', e.target.checked ? '1' : '0'); e.target.blur(); renderExplain(); };
 document.addEventListener('keydown', (e) => {
   // Text fields keep their keys; checkboxes and buttons do not.
   const t = e.target;
@@ -2195,11 +2257,11 @@ function initBoardSplitter() {
     if (Number.isFinite(saved) && saved >= 280 && saved <= 4000) preferred = saved;
   } catch { /* resizing still works when storage is unavailable */ }
 
+  // Everything right of the divider is the explanation; it keeps at least --explanation-min.
   function bounds() {
     const css = getComputedStyle(main);
-    const available = main.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
-      - $('evalbar').getBoundingClientRect().width - divider.offsetWidth - 3 * parseFloat(css.columnGap)
-      - parseFloat(css.getPropertyValue('--explanation-min'));
+    const right = main.getBoundingClientRect().right - parseFloat(css.paddingRight) - divider.getBoundingClientRect().right;
+    const available = $('board-wrap').getBoundingClientRect().width + right - parseFloat(css.getPropertyValue('--explanation-min'));
     return { min: 280, max: Math.max(280, Math.floor(available)) };
   }
   function apply(width) {
